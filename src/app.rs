@@ -15,11 +15,12 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext, egui};
 
+use beta1_client::ciel::heure_du_jour;
 use beta1_client::extrapolation::Mouvement;
 use beta1_client::hote::{
-    Accroche, EtapeImage, GlobeRes, InterfaceExterne, Placement, PoseConstruction, PoseVehicule, PosesConstructions,
-    PosesVehicules, Sous, StateRes, Teinte, Terrain, VehiculesRes, VueConstruction, VueRes, charte, jeu_ouvert,
-    modele_de, placer, sol, sous, terrain_refuse,
+    Accroche, EtapeImage, GlobeRes, HeureImposee, InterfaceExterne, Placement, PoseConstruction, PoseVehicule,
+    PosesConstructions, PosesVehicules, Sous, StateRes, Teinte, Terrain, VehiculesRes, VueConstruction, VueRes, charte,
+    jeu_ouvert, modele_de, placer, sol, sous, terrain_refuse,
 };
 use beta1_client::selection::Textes;
 use beta1_client::state::ConnectionStatus;
@@ -902,6 +903,7 @@ fn interface(
     mut externe: ResMut<InterfaceExterne>,
     mut vue: ResMut<VueRes>,
     temps: Res<Time>,
+    mut heure: ResMut<HeureImposee>,
     (terrain, fenetres, cameras): (Res<Terrain>, Query<&Window>, Query<(&Camera, &GlobalTransform)>),
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
@@ -912,8 +914,10 @@ fn interface(
     // Racine des panneaux : tout l'écran, sur la couche du fond.
     let racine = egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect());
     let mut ui = egui::Ui::new(ctx.clone(), "racine".into(), racine);
+    // Heure du serveur dans le territoire de la vue : celle que le curseur montre sans heure imposée.
+    let maintenant = vue.0.as_ref().map(|v| v.centre.tile.zone()).zip(state.0.heure(0.0));
     let panneaux = [
-        barre(&mut ui, &ed, &state, &mut actions),
+        barre(&mut ui, &ed, &state, (&mut heure, maintenant), &mut actions),
         aide(&mut ui, &ed),
         palette(&mut ui, &mut ed, &types, &mut actions),
         objets(&mut ui, &ed, &types, &refusees, &mut actions),
@@ -1053,7 +1057,13 @@ fn raccourcis(ctx: &egui::Context, ed: &Edition, actions: &mut Vec<Action>) {
     }
 }
 
-fn barre(racine: &mut egui::Ui, ed: &Edition, state: &StateRes, actions: &mut Vec<Action>) -> egui::Rect {
+fn barre(
+    racine: &mut egui::Ui,
+    ed: &Edition,
+    state: &StateRes,
+    (heure, maintenant): (&mut HeureImposee, Option<(u8, i64)>),
+    actions: &mut Vec<Action>,
+) -> egui::Rect {
     let r = egui::Panel::top("barre").show(racine, |ui| {
         ui.horizontal(|ui| {
             let nom = ed.chemin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1092,9 +1102,37 @@ fn barre(racine: &mut egui::Ui, ed: &Edition, state: &StateRes, actions: &mut Ve
                 _ => state.0.status_line(),
             };
             ui.weak(serveur);
+            if let Some((zone, ms)) = maintenant {
+                ui.separator();
+                curseur_heure(ui, heure, heure_du_jour(zone, ms));
+            }
         });
     });
     r.response.rect
+}
+
+/// Heure du ciel : un curseur sur l'heure légale du territoire (le quart d'heure), pour
+/// l'éclairage seulement ; sans geste, il suit l'heure du serveur.
+fn curseur_heure(ui: &mut egui::Ui, heure: &mut HeureImposee, serveur: f32) {
+    ui.label("Heure");
+    let mut h = heure.0.unwrap_or(serveur);
+    ui.spacing_mut().slider_width = 240.0;
+    let curseur = ui
+        .add(egui::Slider::new(&mut h, 0.0..=24.0).step_by(0.25).custom_formatter(|h, _| {
+            let mn = (h * 60.0).round() as u32;
+            format!("{} h {:02}", mn / 60, mn % 60)
+        }))
+        .on_hover_text("Heure légale du territoire affiché : l'éclairage seulement, le scénario ne change pas");
+    if curseur.changed() {
+        heure.0 = Some(h);
+    }
+    if ui
+        .add_enabled(heure.0.is_some(), egui::Button::new("Heure du serveur"))
+        .on_hover_text("Reprendre l'heure réelle de la partie")
+        .clicked()
+    {
+        heure.0 = None;
+    }
 }
 
 fn palette(racine: &mut egui::Ui, ed: &mut Edition, types: &Types, actions: &mut Vec<Action>) -> egui::Rect {
