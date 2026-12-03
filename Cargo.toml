@@ -1,0 +1,46 @@
+[package]
+name = "beta1-editor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+description = "La Bataille de France, beta 1 : éditeur de scénario (Bevy, egui)."
+repository = "https://github.com/labatailledefrance/beta1-editor"
+publish = false
+
+# Versions exactes, les dernières publiées. Le client et beta1-common vont ensemble :
+# beta1-common au même tag que celui du client (le fingerprint du protocole doit être
+# celui du serveur).
+[dependencies]
+# Client 0.12.0 (bibliothèque, module hote) : commit de main, par son SHA ; passer au tag
+# v0.12.0 quand une release du client le publiera.
+beta1-client = { version = "=0.12.0", git = "https://github.com/labatailledefrance/beta1-client", rev = "5f16e63482eef8b24352f304d1f9ba6eba9b2824" }
+beta1-common = { version = "=0.38.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.38.0" }
+# Mêmes fonctions que le client, qui fait le rendu.
+bevy = { version = "=0.20.1", default-features = false, features = [
+  "std", "async_executor", "bevy_log", "bevy_winit", "wayland", "x11", "3d_bevy_render",
+  "ui_bevy_render", "default_font", "multi_threaded", "png",
+  "bevy_audio", "wav", "vorbis",
+] }
+# Interface de l'éditeur : listes, champs de saisie, fenêtres ; presse-papiers.
+bevy_egui = { version = "=0.43.1", default-features = false, features = ["render", "default_fonts", "manage_clipboard"] }
+# Lecture et réécriture du TOML en gardant les commentaires, l'ordre et la mise en forme.
+toml_edit = "=0.25.21"
+
+[[bin]]
+name = "labatailledefrance-editeur"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+dbg_macro = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+strip = "debuginfo"
