@@ -1,6 +1,6 @@
 # beta1-editor
 
-Éditeur de scénario de **La Bataille de France** : on pose des soldats, des véhicules, des aéronefs et des dépôts sur la carte en 3D, et l'éditeur écrit le fichier TOML du scénario d'un mod (`mods/<mod>/scenarios/<nom>.toml` de [beta1-server](https://github.com/labatailledefrance/beta1-server)). Il se connecte au serveur du jeu, qui lui donne ce qu'on peut poser et les modèles 3D ; l'affichage est celui du [client](https://github.com/labatailledefrance/beta1-client), embarqué comme bibliothèque.
+Éditeur de scénario de **La Bataille de France** : on pose des soldats, des véhicules, des aéronefs, des constructions déjà bâties et des dépôts sur la carte en 3D, avec leur cap, et l'éditeur écrit le fichier TOML du scénario d'un mod (`mods/<mod>/scenarios/<nom>.toml` de [beta1-server](https://github.com/labatailledefrance/beta1-server)). Il se connecte au serveur du jeu, qui lui donne ce qu'on peut poser et les modèles 3D ; l'affichage est celui du [client](https://github.com/labatailledefrance/beta1-client), embarqué comme bibliothèque.
 
 ## Installer
 
@@ -26,6 +26,8 @@ labatailledefrance-editeur <scenario.toml>
 
 Un fichier qui n'existe pas encore part d'un scénario vide, écrit au premier enregistrement. Le fichier est réécrit sans perte : commentaires, ordre et mise en forme sont gardés.
 
+Une construction s'accroche à ses voisines comme au jeu (bout à bout, flanc contre flanc, ou dessus si elle s'empile). Elle passe en vermillon quand le serveur la refuserait au démarrage : sur l'eau ou un bâtiment, sans l'élément du dessous, ou sur une autre construction.
+
 | Variable | Rôle |
 |---|---|
 | `LBDF_SERVEUR` | serveur de données (défaut `https://srv.labatailledefrance.fr`) |
@@ -38,6 +40,8 @@ Sans réglage, la palette est celle de la partie officielle. Pour un mod qui ajo
 |---|---|
 | Clic sur un type de la palette, puis sur le sol | le poser (Échap ou clic droit pour arrêter) |
 | Clic sur un objet / glisser un objet | le choisir / le déplacer |
+| R, Maj+R | tourner l'objet choisi, ou celui qu'on pose, d'un seizième de tour |
+| Alt en posant une construction | la poser sans l'accrocher à ses voisines |
 | Glisser ailleurs, molette, bouton du milieu, ZQSD | la caméra |
 | Suppr, Ctrl+D | supprimer, dupliquer |
 | Ctrl+Z, Ctrl+Maj+Z, Ctrl+S | annuler, rétablir, enregistrer |

@@ -2,10 +2,11 @@
 //! est sous le curseur (logique pure).
 //!
 //! Le serveur (`beta1-server`, `unites::places_espacees`) pose chaque membre sur une case
-//! de 2 m praticable à pied, hors de l'eau, en anneaux carrés autour du point, à l'écart
-//! du véhicule (3 m pour un soldat) des membres déjà posés. L'éditeur suit le même ordre
-//! sans connaître le terrain praticable : l'aperçu est exact sur un sol dégagé ; près de
-//! l'eau ou d'un bâtiment, le serveur décale les membres vers les cases libres.
+//! de 2 m praticable à pied, hors de l'eau, en anneaux carrés autour du point tournés avec
+//! le cap du groupe (`beta1_common::formation`), à l'écart du véhicule (3 m pour un soldat)
+//! des membres déjà posés. L'éditeur suit le même ordre sans connaître le terrain
+//! praticable : l'aperçu est exact sur un sol dégagé ; près de l'eau ou d'un bâtiment, le
+//! serveur décale les membres vers les cases libres.
 
 use beta1_common::geo::Pos;
 
@@ -18,41 +19,25 @@ const RAYON_DEPLOIEMENT: i32 = 50;
 /// Écart d'un soldat en formation (m), sans motorisation.
 pub const ECART_FORMATION: f32 = 3.0;
 
-/// Cases de l'anneau carré de rayon `r`, dans l'ordre du serveur.
-fn anneau(r: i32) -> Vec<(i32, i32)> {
-    if r == 0 {
-        return vec![(0, 0)];
-    }
-    let mut c = Vec::with_capacity(8 * r as usize);
-    for d in -r..r {
-        c.push((d, -r));
-        c.push((r, d));
-        c.push((-d, r));
-        c.push((-r, -d));
-    }
-    c
-}
-
 /// Places de `n` membres autour de `centre`, à `ecart` m au moins les unes des autres,
-/// comme le serveur sur un sol entièrement praticable ; dans la tile du centre.
-pub fn places(centre: Pos, n: usize, ecart: f32) -> Vec<Pos> {
+/// la formation tournée du cap `cap` (1/256 de tour depuis l'est), comme le serveur sur un
+/// sol entièrement praticable ; dans la tile du centre.
+pub fn places(centre: Pos, n: usize, ecart: f32, cap: u8) -> Vec<Pos> {
     let mut places: Vec<Pos> = Vec::with_capacity(n);
     let (i0, j0) = (((centre.local[0] + 500.0) / CASE) as i32, ((centre.local[1] + 500.0) / CASE) as i32);
-    'anneaux: for r in 0..=RAYON_DEPLOIEMENT {
-        for (di, dj) in anneau(r) {
-            let (i, j) = (i0 + di, j0 + dj);
-            if !(0..GRID).contains(&i) || !(0..GRID).contains(&j) {
-                continue;
-            }
-            let local = [(i as f32 + 0.5) * CASE - 500.0, (j as f32 + 0.5) * CASE - 500.0];
-            let q = Pos { tile: centre.tile, local };
-            if places.iter().any(|x| x.distance(q) < ecart) {
-                continue;
-            }
-            places.push(q);
-            if places.len() == n {
-                break 'anneaux;
-            }
+    for (di, dj) in beta1_common::formation::cases(cap, RAYON_DEPLOIEMENT) {
+        let (i, j) = (i0 + di, j0 + dj);
+        if !(0..GRID).contains(&i) || !(0..GRID).contains(&j) {
+            continue;
+        }
+        let local = [(i as f32 + 0.5) * CASE - 500.0, (j as f32 + 0.5) * CASE - 500.0];
+        let q = Pos { tile: centre.tile, local };
+        if places.iter().any(|x| x.distance(q) < ecart) {
+            continue;
+        }
+        places.push(q);
+        if places.len() == n {
+            break;
         }
     }
     while places.len() < n {
@@ -75,6 +60,7 @@ pub fn plus_proche<T: Copy>(points: impl IntoIterator<Item = (T, Pos)>, p: Pos, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beta1_common::formation::NORD;
     use beta1_common::geo::TileId;
 
     fn centre() -> Pos {
@@ -83,7 +69,7 @@ mod tests {
 
     #[test]
     fn soldats_en_anneaux_autour_de_la_case_du_centre() {
-        let p = places(centre(), 3, ECART_FORMATION);
+        let p = places(centre(), 3, ECART_FORMATION, NORD);
         // Case du centre : (225, 255), centre de case (-49, 11).
         assert_eq!(p[0].local, [-49.0, 11.0]);
         // Puis l'anneau 1 dans l'ordre du serveur, à 3 m au moins : (-1, -1) est à 2,8 m, refusé.
@@ -93,7 +79,7 @@ mod tests {
 
     #[test]
     fn vehicules_a_leur_ecart() {
-        let p = places(centre(), 9, 12.0);
+        let p = places(centre(), 9, 12.0, NORD);
         for (k, a) in p.iter().enumerate() {
             for b in &p[k + 1..] {
                 assert!(a.distance(*b) >= 12.0);
@@ -107,9 +93,22 @@ mod tests {
     fn hors_de_la_tile_en_ligne_derriere() {
         // Au bord de la tile : les cases de la tile voisine ne comptent pas (comme au serveur).
         let bord = Pos { tile: TileId { ix: 0, iy: 0 }, local: [499.0, 499.0] };
-        let p = places(bord, 2, 0.0);
+        let p = places(bord, 2, 0.0, NORD);
         assert_eq!(p[0].local, [499.0, 499.0]);
         assert_eq!(p.len(), 2);
+    }
+
+    #[test]
+    fn formation_tournee_avec_le_cap() {
+        // Vers l'ouest (un quart de tour depuis le nord) : chaque place tournée autour de la case du centre.
+        let (nord, ouest) = (places(centre(), 6, ECART_FORMATION, NORD), places(centre(), 6, ECART_FORMATION, 128));
+        let c = nord[0];
+        assert_eq!(ouest[0], c);
+        for (a, b) in nord.iter().zip(&ouest) {
+            let [x, y] = c.vector_to(*a);
+            let [u, v] = c.vector_to(*b);
+            assert!((u + y).abs() < 1e-3 && (v - x).abs() < 1e-3, "{a:?} {b:?}");
+        }
     }
 
     #[test]

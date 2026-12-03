@@ -4,7 +4,9 @@
 //!
 //! Souris : clic sur un objet pour le choisir, glisser un objet pour le déplacer, glisser
 //! ailleurs pour déplacer la carte (comme au jeu) ; un type choisi dans la palette se pose
-//! d'un clic, autant de fois qu'on veut, jusqu'à Échap ou au clic droit.
+//! d'un clic, autant de fois qu'on veut, jusqu'à Échap ou au clic droit. R tourne l'objet
+//! choisi ou celui qu'on pose ; une construction s'accroche à ses voisines comme au jeu
+//! (Alt : sans accroche), et devient vermillon quand le serveur la refuserait (G-06).
 
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -15,14 +17,18 @@ use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContext
 
 use beta1_client::extrapolation::Mouvement;
 use beta1_client::hote::{
-    EtapeImage, GlobeRes, InterfaceExterne, PoseVehicule, PosesVehicules, Sous, StateRes, Terrain, VehiculesRes,
-    VueRes, charte, jeu_ouvert, modele_de, sol, sous,
+    Accroche, EtapeImage, GlobeRes, InterfaceExterne, Placement, PoseConstruction, PoseVehicule, PosesConstructions,
+    PosesVehicules, Sous, StateRes, Teinte, Terrain, VehiculesRes, VueConstruction, VueRes, charte, jeu_ouvert,
+    modele_de, placer, sol, sous, terrain_refuse,
 };
 use beta1_client::selection::Textes;
 use beta1_client::state::ConnectionStatus;
 use beta1_common::affichage::GenreModele;
+use beta1_common::catalogue::{Catalogue, Categorie, cap_scenario, degres_scenario};
+use beta1_common::emprise::Emprise;
+use beta1_common::formation::NORD;
 use beta1_common::geo::{Pos, ZONES};
-use beta1_common::protocol::PhaseVol;
+use beta1_common::protocol::{BATIE, PhaseVol};
 
 use crate::document::{Detail, Document, Genre, Id, Lieu, Objet, Rectangle, lieu_de, pos_de};
 use crate::historique::Historique;
@@ -40,6 +46,14 @@ const DECALAGE_DOUBLE: f32 = 15.0;
 const RAYON_DEPOT: f64 = 100.0;
 /// Échelle (m par pixel) sous laquelle les noms des objets s'écrivent à côté d'eux.
 const ECHELLE_NOMS: f32 = 3.0;
+/// Pas de R : un seizième de tour (1/256 de tour), comme au jeu.
+const PAS_ROTATION: u8 = 16;
+/// Pas de R pour un élément accroché sur le côté d'une voisine : un quart de tour.
+const QUART: u8 = 64;
+/// Voisines examinées pour l'accroche, à moins de cette distance du curseur (m).
+const RAYON_VOISINS: f32 = 40.0;
+/// Écart de centre sous lequel un élément est sur un autre (m), comme au serveur.
+const EMPILE: f32 = 0.1;
 
 /// L'éditeur, avec le document du fichier ouvert ([`Edition::ouvrir`]).
 pub struct EditeurPlugin;
@@ -98,6 +112,10 @@ pub struct Edition {
     conflit: Option<String>,
     /// Filtre de la palette.
     filtre: String,
+    /// Cap de l'objet qu'on pose (1/256 de tour depuis l'est) ; R le tourne.
+    cap_pose: u8,
+    /// Construction qu'on pose, accrochée sous le curseur.
+    placement: Option<Placement>,
 }
 
 impl Edition {
@@ -118,6 +136,8 @@ impl Edition {
             message: None,
             conflit: None,
             filtre: String::new(),
+            cap_pose: NORD,
+            placement: None,
         }
     }
 
@@ -175,7 +195,7 @@ impl Edition {
     }
 
     /// Enregistre, sauf si le fichier a changé sur le disque depuis sa lecture (`forcer` : quand même).
-    fn enregistrer(&mut self, forcer: bool) {
+    fn enregistrer(&mut self, forcer: bool, refusees: usize) {
         let sur_disque = std::fs::read_to_string(&self.chemin).unwrap_or_default();
         if !forcer && sur_disque != self.disque {
             self.conflit = Some(sur_disque);
@@ -186,7 +206,10 @@ impl Edition {
             Ok(()) => {
                 self.disque = texte;
                 self.conflit = None;
-                self.message = Some((format!("Enregistré : {}", self.chemin.display()), false));
+                self.message = Some(match refusees {
+                    0 => (format!("Enregistré : {}", self.chemin.display()), false),
+                    n => (format!("Enregistré, mais le serveur refusera {n} construction(s) en vermillon"), true),
+                });
             }
             Err(e) => self.message = Some((format!("Écriture impossible : {e}"), true)),
         }
@@ -238,12 +261,23 @@ struct TypeAeronef {
     modele: Option<String>,
 }
 
+/// Ce que l'éditeur sait d'un type de construction.
+#[derive(Debug, Clone)]
+struct TypeConstruction {
+    nom: String,
+    /// Indice dans le catalogue.
+    indice: u16,
+    categorie: Categorie,
+    niveaux: u8,
+}
+
 /// Types du catalogue reçu au handshake, par identifiant, et leurs noms.
 #[derive(Resource, Default)]
 struct Types {
     pret: bool,
     unites: BTreeMap<String, TypeUnite>,
     aeronefs: BTreeMap<String, TypeAeronef>,
+    constructions: BTreeMap<String, TypeConstruction>,
     /// Ressources : (identifiant, nom), dans l'ordre du catalogue.
     ressources: Vec<(String, String)>,
 }
@@ -267,6 +301,10 @@ impl Types {
             },
             Detail::Aeronef { genre, .. } => self.aeronefs.get(genre).map_or(genre.as_str(), |t| &t.nom).to_owned(),
             Detail::Depot { stocks, .. } => format!("Dépôt ({} ressources)", stocks.len()),
+            Detail::Construction { genre, niveau } => {
+                let nom = self.constructions.get(genre).map_or(genre.as_str(), |t| &t.nom);
+                if *niveau > 0 { format!("{nom} (niveau {niveau})") } else { nom.to_owned() }
+            }
         }
     }
 
@@ -287,8 +325,74 @@ impl Types {
                 .filter(|(r, _)| !self.ressources.iter().any(|(x, _)| x == r))
                 .map(|(r, _)| format!("ressource « {r} »"))
                 .collect(),
+            Detail::Construction { genre, niveau } => match self.constructions.get(genre) {
+                None => vec![format!("construction « {genre} »")],
+                Some(t) if *niveau >= t.niveaux => vec![format!("niveau {niveau} (« {genre} » en a {})", t.niveaux)],
+                Some(_) => Vec::new(),
+            },
         }
     }
+}
+
+/// Les constructions du document, comme le client les voit (indice = rang parmi elles).
+fn vues_constructions(doc: &Document, types: &Types) -> Vec<(Id, VueConstruction)> {
+    doc.objets()
+        .iter()
+        .filter_map(|o| {
+            let Detail::Construction { genre, niveau } = &o.detail else { return None };
+            let t = types.constructions.get(genre)?;
+            let pos = pos_de(o.lieu)?;
+            let vue = VueConstruction {
+                numero: o.id.rang as u32,
+                pos,
+                genre: t.indice,
+                cap: cap_scenario(o.cap),
+                niveau: *niveau,
+                avancement: BATIE,
+                drapeaux: 0,
+            };
+            Some((o.id, vue))
+        })
+        .collect()
+}
+
+/// Pourquoi le serveur refuserait chaque construction du document au démarrage (comme
+/// `constructions::deployer`) : case occupée (eau, bâtiment), rien dessous, emprise prise.
+fn refus(catalogue: &Catalogue, vues: &[(Id, VueConstruction)], terrain: &Terrain) -> BTreeMap<Id, &'static str> {
+    let emprise =
+        |v: &VueConstruction| catalogue.constructions().get(usize::from(v.genre)).map(|t| Emprise::de(t, v.pos, v.cap));
+    let mut r = BTreeMap::new();
+    for (k, (id, v)) in vues.iter().enumerate() {
+        let autres: Vec<VueConstruction> =
+            vues.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, (_, w))| *w).collect();
+        let place = Placement {
+            genre: v.genre,
+            pos: v.pos,
+            cap: v.cap,
+            niveau: v.niveau,
+            accroche: Accroche::Libre,
+            base: 0.0,
+            sols: [0.0; 4],
+            remblai: 0.0,
+            refus: None,
+        };
+        let raison = if v.niveau == 0 {
+            terrain_refuse(catalogue, &place, &autres, |t, c| terrain.constructible(t, c))
+                .then_some("Sur l'eau, un bâtiment ou hors de la zone")
+        } else {
+            let dessous = autres.iter().any(|w| {
+                w.genre == v.genre && w.cap == v.cap && w.niveau + 1 == v.niveau && w.pos.distance(v.pos) < EMPILE
+            });
+            (!dessous).then_some("Rien dessous (même type, même cap, même centre, un niveau plus bas)")
+        };
+        let prise = emprise(v).is_some_and(|e| {
+            autres.iter().filter(|w| w.niveau == v.niveau).any(|w| emprise(w).is_some_and(|o| o.recouvre(&e)))
+        });
+        if let Some(x) = raison.or(prise.then_some("Emprise prise par une autre construction")) {
+            r.insert(*id, x);
+        }
+    }
+    r
 }
 
 /// Une fois le catalogue et l'affichage reçus : les types, leurs noms et leurs modèles.
@@ -318,13 +422,25 @@ fn connaitre_types(state: Res<StateRes>, mut types: ResMut<Types>) {
             },
         );
     }
+    for (k, t) in c.constructions().iter().enumerate() {
+        types.constructions.insert(
+            t.id.clone(),
+            TypeConstruction {
+                nom: textes.texte(&format!("construction-{}", t.id)),
+                indice: k as u16,
+                categorie: t.categorie,
+                niveaux: t.niveaux,
+            },
+        );
+    }
     types.ressources =
         c.ressources().iter().map(|r| (r.id.clone(), textes.texte(&format!("ressource-{}", r.id)))).collect();
     types.pret = true;
     info!(
-        "catalogue : {} unités, {} aéronefs, {} ressources",
+        "catalogue : {} unités, {} aéronefs, {} constructions, {} ressources",
         types.unites.len(),
         types.aeronefs.len(),
+        types.constructions.len(),
         types.ressources.len()
     );
 }
@@ -351,16 +467,17 @@ fn prises(doc: &Document, types: &Types) -> Vec<(Id, Pos)> {
         let Some(p) = pos_de(o.lieu) else { continue };
         v.push((o.id, p));
         if let Detail::Groupe { membres, .. } = &o.detail {
-            v.extend(membres_places(types, p, membres).into_iter().map(|q| (o.id, q)));
+            v.extend(membres_places(types, p, membres, cap_scenario(o.cap)).into_iter().map(|q| (o.id, q)));
         }
     }
     v
 }
 
-/// Places des membres d'un groupe, comme le serveur sur un sol dégagé.
-fn membres_places(types: &Types, centre: Pos, membres: &[String]) -> Vec<Pos> {
+/// Places des membres d'un groupe, comme le serveur sur un sol dégagé, la formation
+/// tournée du cap `cap` (1/256 de tour depuis l'est).
+fn membres_places(types: &Types, centre: Pos, membres: &[String], cap: u8) -> Vec<Pos> {
     let ecart = membres.iter().map(|m| types.unites.get(m).map_or(ECART_FORMATION, |t| t.ecart)).fold(0.0f32, f32::max);
-    places(centre, membres.len(), ecart)
+    places(centre, membres.len(), ecart, cap)
 }
 
 /// Clic, glisser, pose : ce que fait la souris dans le monde.
@@ -368,12 +485,11 @@ fn membres_places(types: &Types, centre: Pos, membres: &[String]) -> Vec<Pos> {
 fn souris(
     mut ed: ResMut<Edition>,
     types: Res<Types>,
-    vue: Res<VueRes>,
-    globe: Res<GlobeRes>,
-    terrain: Res<Terrain>,
+    (vue, globe, terrain, state): (Res<VueRes>, Res<GlobeRes>, Res<Terrain>, Res<StateRes>),
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     boutons: Res<ButtonInput<MouseButton>>,
+    clavier: Res<ButtonInput<KeyCode>>,
     temps: Res<Time>,
 ) {
     let Some(v) = &vue.0 else { return };
@@ -386,6 +502,28 @@ fn souris(
         _ => None,
     };
     ed.curseur = p;
+    // Construction à poser : accrochée à ses voisines sous le curseur (Alt : librement).
+    let placement = match (&ed.outil, p, &state.0.catalogue) {
+        (Outil::Poser(Detail::Construction { genre, .. }), Some(p), Some(c)) => {
+            types.constructions.get(genre).and_then(|t| {
+                let voisins: Vec<VueConstruction> = vues_constructions(&ed.doc, &types)
+                    .into_iter()
+                    .map(|(_, v)| v)
+                    .filter(|v| v.pos.distance(p) < RAYON_VOISINS)
+                    .collect();
+                let libre = clavier.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+                let mut x = placer(c, t.indice, p, ed.cap_pose, libre, &voisins, &[], |q| terrain.altitude(q))?;
+                if x.refus.is_none() && terrain_refuse(c, &x, &voisins, |t, k| terrain.constructible(t, k)) {
+                    x.refus = Some("Sur l'eau, un bâtiment ou hors de la zone");
+                }
+                Some(x)
+            })
+        }
+        _ => None,
+    };
+    if ed.placement != placement {
+        ed.placement = placement;
+    }
     let rayon = (PIXELS_CLIC * v.echelle).max(RAYON_CLIC_MIN);
     ed.survol = match (&ed.outil, &ed.glisse, p) {
         (Outil::Choisir, None, Some(p)) => plus_proche(prises(&ed.doc, &types), p, rayon),
@@ -428,7 +566,27 @@ fn souris(
             match (ed.outil.clone(), p) {
                 (Outil::Poser(d), Some(p)) => {
                     let t = temps.elapsed_secs_f64();
-                    if let Some(id) = ed.appliquer(None, t, |doc| doc.ajouter(lieu_de(p), &d)) {
+                    // Une construction se pose là où elle s'accroche, à son niveau et à son cap.
+                    let (lieu, d, cap) = match (&d, &ed.placement) {
+                        (Detail::Construction { .. }, Some(Placement { refus: Some(r), .. })) => {
+                            ed.message = Some(((*r).to_owned(), true));
+                            return;
+                        }
+                        (Detail::Construction { genre, .. }, Some(x)) => (
+                            lieu_de(x.pos),
+                            Detail::Construction { genre: genre.clone(), niveau: x.niveau },
+                            degres_scenario(x.cap),
+                        ),
+                        _ => (lieu_de(p), d.clone(), degres_scenario(ed.cap_pose)),
+                    };
+                    let pose = ed.appliquer(None, t, |doc| {
+                        let id = doc.ajouter(lieu, &d)?;
+                        if id.genre.a_un_cap() {
+                            doc.tourner(id, cap)?;
+                        }
+                        Ok(id)
+                    });
+                    if let Some(id) = pose {
                         ed.selection = Some(id);
                     }
                 }
@@ -461,14 +619,14 @@ struct Couleurs {
 fn dessiner(
     ed: Res<Edition>,
     types: Res<Types>,
-    vue: Res<VueRes>,
-    globe: Res<GlobeRes>,
-    terrain: Res<Terrain>,
+    (vue, globe, terrain, state): (Res<VueRes>, Res<GlobeRes>, Res<Terrain>, Res<StateRes>),
     fenetres: Query<&Window>,
     vehicules: Res<VehiculesRes>,
     mut poses: ResMut<PosesVehicules>,
+    mut constructions: ResMut<PosesConstructions>,
     mut gizmos: Gizmos,
 ) {
+    constructions.0.clear();
     let Some(v) = &vue.0 else { return };
     if globe.actif() {
         return;
@@ -488,10 +646,38 @@ fn dessiner(
     for r in ed.doc.sans_zombie() {
         rectangle(v, relief, r, Color::srgba(0.45, 0.8, 0.5, 0.6), &mut gizmos);
     }
+    // Constructions : modèles du jeu, vermillon quand le serveur les refuserait.
+    let vues = vues_constructions(&ed.doc, &types);
+    let refusees = state.0.catalogue.as_ref().map(|cat| refus(cat, &vues, &terrain)).unwrap_or_default();
+    for (id, x) in &vues {
+        let teinte = if refusees.contains_key(id) { Teinte::Refusee } else { Teinte::Batie };
+        constructions.0.push(PoseConstruction {
+            numero: numero((id.genre as u8, id.rang)),
+            genre: x.genre,
+            pos: x.pos,
+            cap: x.cap,
+            niveau: x.niveau,
+            teinte,
+        });
+    }
+    if let (Outil::Poser(Detail::Construction { .. }), Some(x)) = (&ed.outil, &ed.placement) {
+        constructions.0.push(PoseConstruction {
+            numero: numero("fantome"),
+            genre: x.genre,
+            pos: x.pos,
+            cap: x.cap,
+            niveau: x.niveau,
+            teinte: if x.refus.is_some() { Teinte::Refusee } else { Teinte::Fantome },
+        });
+    }
+    let emprise = |genre: u16, p: Pos, cap: u8| {
+        let cat = state.0.catalogue.as_ref()?;
+        cat.constructions().get(usize::from(genre)).map(|t| Emprise::de(t, p, cap))
+    };
     let mut d = Dessin { v, relief, types: &types, vehicules: &vehicules, poses: &mut poses.0, gizmos: &mut gizmos };
     for o in ed.doc.objets() {
         let Some(p) = pos_de(o.lieu) else { continue };
-        let couleur = if !types.inconnus(o).is_empty() {
+        let couleur = if !types.inconnus(o).is_empty() || refusees.contains_key(&o.id) {
             c.erreur
         } else if ed.selection == Some(o.id) {
             c.choisi
@@ -503,11 +689,23 @@ fn dessiner(
             c.objet
         };
         let choisi = ed.selection == Some(o.id);
-        d.objet(&(o.id.genre as u8, o.id.rang), p, &o.detail, couleur, choisi);
+        let x = vues.iter().find(|(id, _)| *id == o.id).and_then(|(_, x)| emprise(x.genre, x.pos, x.cap));
+        d.objet(&(o.id.genre as u8, o.id.rang), p, cap_scenario(o.cap), &o.detail, x, couleur, choisi);
     }
-    if let (Outil::Poser(detail), Some(p)) = (&ed.outil, ed.curseur) {
-        let couleur = c.choisi.with_alpha(0.7);
-        d.objet(&"fantome", p, detail, couleur, false);
+    match (&ed.outil, ed.curseur) {
+        (Outil::Poser(Detail::Construction { .. }), _) => {
+            if let Some(x) = &ed.placement
+                && let Some(e) = emprise(x.genre, x.pos, x.cap)
+            {
+                let couleur = if x.refus.is_some() { c.erreur } else { c.choisi.with_alpha(0.7) };
+                d.emprise(&e, couleur);
+            }
+        }
+        (Outil::Poser(detail), Some(p)) => {
+            let couleur = c.choisi.with_alpha(0.7);
+            d.objet(&"fantome", p, ed.cap_pose, detail, None, couleur, false);
+        }
+        _ => {}
     }
 }
 
@@ -531,13 +729,36 @@ impl Dessin<'_, '_, '_, '_> {
         m.filter(|m| self.relief.is_some() && self.vehicules.a_modele(m)).cloned()
     }
 
-    fn objet(&mut self, cle: &impl Hash, p: Pos, detail: &Detail, couleur: Color, choisi: bool) {
+    /// Contour d'une emprise, posé sur le sol.
+    fn emprise(&mut self, e: &Emprise, couleur: Color) {
+        let [ax, ay] = e.axe;
+        let [l, w] = e.demi;
+        let coin = |a: f32, b: f32| self.sol(e.centre.offset([a * ax - b * ay, a * ay + b * ax])) + Vec3::Z * 0.2;
+        let coins = [coin(l, w), coin(-l, w), coin(-l, -w), coin(l, -w), coin(l, w)];
+        self.gizmos.linestrip(coins, couleur);
+    }
+
+    /// Un objet du document au cap `cap` (1/256 de tour depuis l'est) ; `emprise` : celle d'une construction.
+    #[allow(clippy::too_many_arguments)]
+    fn objet(
+        &mut self,
+        cle: &impl Hash,
+        p: Pos,
+        cap: u8,
+        detail: &Detail,
+        emprise: Option<Emprise>,
+        couleur: Color,
+        choisi: bool,
+    ) {
         let c = self.sol(p);
         // Taille minimale à l'écran : quelques pixels.
         let px = self.v.echelle;
+        let radians = f32::from(cap) / 256.0 * std::f32::consts::TAU;
+        let (sa, ca) = radians.sin_cos();
+        let tourne = |x: f32, y: f32| Vec3::new(x * ca - y * sa, x * sa + y * ca, 0.0);
         match detail {
             Detail::Groupe { membres, rayon_degage } => {
-                let places = membres_places(self.types, p, membres);
+                let places = membres_places(self.types, p, membres, cap);
                 for (k, (m, q)) in membres.iter().zip(&places).enumerate() {
                     let pied = self.sol(*q);
                     let t = self.types.unites.get(m);
@@ -546,17 +767,17 @@ impl Dessin<'_, '_, '_, '_> {
                             numero: numero((cle, k, &modele)),
                             modele,
                             centre: pied,
-                            cap: 0.0,
+                            cap: radians,
                             echelle: 1.0,
                             vol: None,
                             tourelle: None,
                         });
                     } else if let Some(t) = t.filter(|t| t.vehicule) {
-                        // Gabarit au sol, vers l'est (cap 0, comme au déploiement).
+                        // Gabarit au sol, au cap du groupe (comme au déploiement).
                         let [l, w] = t.gabarit.map(|x| x.max(4.0 * px) / 2.0);
                         let coins = [[l, w], [-l, w], [-l, -w], [l, -w], [l, w]];
-                        self.gizmos.linestrip(coins.map(|[x, y]| pied + Vec3::new(x, y, 0.0)), couleur);
-                        self.gizmos.line(pied, pied + Vec3::X * l * 1.4, couleur);
+                        self.gizmos.linestrip(coins.map(|[x, y]| pied + tourne(x, y)), couleur);
+                        self.gizmos.line(pied, pied + tourne(l * 1.4, 0.0), couleur);
                     } else {
                         self.gizmos
                             .circle(Isometry3d::from_translation(pied), (3.0 * px).max(0.5), couleur)
@@ -583,7 +804,7 @@ impl Dessin<'_, '_, '_, '_> {
                         numero: numero((cle, &modele)),
                         modele,
                         centre: c,
-                        cap: 0.0,
+                        cap: radians,
                         echelle: 1.0,
                         vol: Some((PhaseVol::Pose, Mouvement::default())),
                         tourelle: None,
@@ -591,10 +812,25 @@ impl Dessin<'_, '_, '_, '_> {
                 } else {
                     let r = (6.0 * px).max(7.0);
                     self.gizmos.circle(Isometry3d::from_translation(c), r, couleur).resolution(24);
-                    self.gizmos.line(c, c + Vec3::X * r * 1.6, couleur);
+                    self.gizmos.line(c, c + tourne(r * 1.6, 0.0), couleur);
                 }
                 if choisi {
                     self.gizmos.circle(Isometry3d::from_translation(c), (8.0 * px).max(10.0), couleur).resolution(32);
+                }
+            }
+            Detail::Construction { .. } => {
+                // Le modèle est dessiné par le client (PosesConstructions) ; ici, le contour,
+                // visible aussi de loin, et le sens de l'axe.
+                if let Some(e) = emprise {
+                    self.emprise(&e, couleur);
+                    if choisi {
+                        let [l, _] = e.demi;
+                        self.gizmos.line(c + Vec3::Z * 0.2, c + Vec3::Z * 0.2 + tourne(l + 1.0, 0.0), couleur);
+                    }
+                } else {
+                    let r = (4.0 * px).max(1.0);
+                    self.gizmos.line(c - tourne(r, r), c + tourne(r, r), couleur);
+                    self.gizmos.line(c - tourne(r, -r), c + tourne(r, -r), couleur);
                 }
             }
             Detail::Depot { rayon, .. } => {
@@ -643,6 +879,10 @@ enum Action {
     Outil(Outil),
     Modifier(Id, Detail, String),
     Deplacer(Id, Lieu, String),
+    /// Donner un cap (degrés) à un objet.
+    Orienter(Id, f64, String),
+    /// R (1) ou Maj+R (-1) : tourner l'objet choisi, ou celui qu'on pose.
+    Tourner(i8),
     Supprimer(Id),
     Dupliquer(Id),
     Enregistrer(bool),
@@ -667,6 +907,8 @@ fn interface(
     let ctx = contexts.ctx_mut()?;
     let mut actions = Vec::new();
     raccourcis(ctx, &ed, &mut actions);
+    let vues = vues_constructions(&ed.doc, &types);
+    let refusees = state.0.catalogue.as_ref().map(|c| refus(c, &vues, &terrain)).unwrap_or_default();
     // Racine des panneaux : tout l'écran, sur la couche du fond.
     let racine = egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect());
     let mut ui = egui::Ui::new(ctx.clone(), "racine".into(), racine);
@@ -674,7 +916,7 @@ fn interface(
         barre(&mut ui, &ed, &state, &mut actions),
         aide(&mut ui, &ed),
         palette(&mut ui, &mut ed, &types, &mut actions),
-        objets(&mut ui, &ed, &types, &mut actions),
+        objets(&mut ui, &ed, &types, &refusees, &mut actions),
     ];
     // Zone du monde : l'écran moins les panneaux.
     let [haut, bas, gauche, droite] = panneaux;
@@ -727,6 +969,28 @@ fn interface(
             Action::Deplacer(id, l, cle) => {
                 ed.appliquer(Some(&cle), t, |doc| doc.deplacer(id, l));
             }
+            Action::Orienter(id, cap, cle) => {
+                ed.appliquer(Some(&cle), t, |doc| doc.tourner(id, cap));
+            }
+            Action::Tourner(sens) => {
+                // R : un seizième de tour dans le sens direct (comme au jeu), Maj+R en arrière.
+                let tourner = |cap: u8, pas: u8| if sens > 0 { cap.wrapping_add(pas) } else { cap.wrapping_sub(pas) };
+                match (&ed.outil, ed.selection) {
+                    (Outil::Poser(_), _) => {
+                        // Accrochée sur le côté d'une voisine : un quart de tour depuis l'orientation montrée.
+                        ed.cap_pose = match &ed.placement {
+                            Some(x) if matches!(x.accroche, Accroche::Cote(_)) => tourner(x.cap, QUART),
+                            _ => tourner(ed.cap_pose, PAS_ROTATION),
+                        };
+                    }
+                    (Outil::Choisir, Some(id)) if id.genre.a_un_cap() => {
+                        let Some(o) = ed.doc.objet(id) else { continue };
+                        let cap = degres_scenario(tourner(cap_scenario(o.cap), PAS_ROTATION));
+                        ed.appliquer(None, t, |doc| doc.tourner(id, cap));
+                    }
+                    _ => {}
+                }
+            }
             Action::Supprimer(id) => {
                 if ed.appliquer(None, t, |doc| doc.supprimer(id)).is_some() {
                     ed.selection = None;
@@ -735,11 +999,18 @@ fn interface(
             Action::Dupliquer(id) => {
                 let Some(o) = ed.doc.objet(id).cloned() else { continue };
                 let lieu = Lieu { x: o.lieu.x + f64::from(DECALAGE_DOUBLE), ..o.lieu };
-                if let Some(n) = ed.appliquer(None, t, |doc| doc.ajouter(lieu, &o.detail)) {
+                let double = ed.appliquer(None, t, |doc| {
+                    let n = doc.ajouter(lieu, &o.detail)?;
+                    if o.cap != 0.0 {
+                        doc.tourner(n, o.cap)?;
+                    }
+                    Ok(n)
+                });
+                if let Some(n) = double {
                     ed.selection = Some(n);
                 }
             }
-            Action::Enregistrer(forcer) => ed.enregistrer(forcer),
+            Action::Enregistrer(forcer) => ed.enregistrer(forcer, refusees.len()),
             Action::Recharger => ed.recharger(),
             Action::Annuler => ed.annuler(),
             Action::Retablir => ed.retablir(),
@@ -776,6 +1047,9 @@ fn raccourcis(ctx: &egui::Context, ed: &Edition, actions: &mut Vec<Action>) {
     }
     if ctx.input(|i| i.key_pressed(Key::Escape)) {
         actions.push(Action::Outil(Outil::Choisir));
+    }
+    if ctx.input(|i| i.key_pressed(Key::R)) {
+        actions.push(Action::Tourner(if ctx.input(|i| i.modifiers.shift) { -1 } else { 1 }));
     }
 }
 
@@ -861,15 +1135,40 @@ fn palette(racine: &mut egui::Ui, ed: &mut Edition, types: &Types, actions: &mut
                     item(ui, Detail::Aeronef { genre: id.clone(), carburant: None }, &t.nom, id);
                 }
             });
+            for (titre, categorie) in [
+                ("Constructions : défenses", Categorie::Defenses),
+                ("Constructions : franchissement", Categorie::Franchissement),
+                ("Constructions : soutien", Categorie::Soutien),
+            ] {
+                let liste: Vec<(&String, &TypeConstruction)> = types
+                    .constructions
+                    .iter()
+                    .filter(|(id, t)| t.categorie == categorie && garde(id, &t.nom))
+                    .collect();
+                if liste.is_empty() {
+                    continue;
+                }
+                egui::CollapsingHeader::new(titre).default_open(true).show(ui, |ui| {
+                    for (id, t) in liste {
+                        item(ui, Detail::Construction { genre: id.clone(), niveau: 0 }, &t.nom, id);
+                    }
+                });
+            }
             egui::CollapsingHeader::new("Logistique").default_open(true).show(ui, |ui| {
-                item(ui, Detail::Depot { rayon: RAYON_DEPOT, stocks: Vec::new() }, "Dépôt", "depot");
+                item(ui, Detail::Depot { rayon: RAYON_DEPOT, stocks: Vec::new() }, "Dépôt sans modèle", "depot");
             });
         });
     });
     r.response.rect
 }
 
-fn objets(racine: &mut egui::Ui, ed: &Edition, types: &Types, actions: &mut Vec<Action>) -> egui::Rect {
+fn objets(
+    racine: &mut egui::Ui,
+    ed: &Edition,
+    types: &Types,
+    refusees: &BTreeMap<Id, &'static str>,
+    actions: &mut Vec<Action>,
+) -> egui::Rect {
     let r = egui::Panel::right("objets").default_size(320.0).show(racine, |ui| {
         ui.heading("Objets du scénario");
         egui::ScrollArea::vertical().id_salt("liste").max_height(ui.available_height() * 0.45).show(ui, |ui| {
@@ -880,7 +1179,7 @@ fn objets(racine: &mut egui::Ui, ed: &Edition, types: &Types, actions: &mut Vec<
                     |ui| {
                         for o in liste {
                             let mut nom = types.nom(o);
-                            if !types.inconnus(o).is_empty() {
+                            if !types.inconnus(o).is_empty() || refusees.contains_key(&o.id) {
                                 nom = format!("⚠ {nom}");
                             }
                             let r = ui.selectable_label(ed.selection == Some(o.id), nom);
@@ -895,7 +1194,7 @@ fn objets(racine: &mut egui::Ui, ed: &Edition, types: &Types, actions: &mut Vec<
         });
         ui.separator();
         match ed.selection.and_then(|id| ed.doc.objet(id)) {
-            Some(o) => proprietes(ui, o, types, actions),
+            Some(o) => proprietes(ui, o, types, refusees.get(&o.id).copied(), actions),
             None => {
                 ui.weak("Aucun objet choisi.");
             }
@@ -905,11 +1204,15 @@ fn objets(racine: &mut egui::Ui, ed: &Edition, types: &Types, actions: &mut Vec<
 }
 
 /// Propriétés de l'objet choisi, modifiables.
-fn proprietes(ui: &mut egui::Ui, o: &Objet, types: &Types, actions: &mut Vec<Action>) {
+fn proprietes(ui: &mut egui::Ui, o: &Objet, types: &Types, refus: Option<&str>, actions: &mut Vec<Action>) {
     let id = o.id;
     ui.heading(types.nom(o));
+    let alerte = egui::Color32::from_rgb(0xff, 0x9a, 0x85);
     for i in types.inconnus(o) {
-        ui.colored_label(egui::Color32::from_rgb(0xff, 0x9a, 0x85), format!("⚠ inconnu du catalogue du serveur : {i}"));
+        ui.colored_label(alerte, format!("⚠ inconnu du catalogue du serveur : {i}"));
+    }
+    if let Some(r) = refus {
+        ui.colored_label(alerte, format!("⚠ le serveur la refusera au démarrage : {r}"));
     }
     egui::Grid::new("position").num_columns(2).show(ui, |ui| {
         ui.label("Zone");
@@ -924,6 +1227,14 @@ fn proprietes(ui: &mut egui::Ui, o: &Objet, types: &Types, actions: &mut Vec<Act
         ui.end_row();
         if rx.changed() || ry.changed() {
             actions.push(Action::Deplacer(id, l, format!("position {id:?}")));
+        }
+        if id.genre.a_un_cap() {
+            let mut cap = o.cap;
+            ui.label("Cap (°, 0 = nord, sens horaire)").on_hover_text("R, Maj+R : un seizième de tour");
+            if ui.add(egui::DragValue::new(&mut cap).range(0.0..=360.0).speed(1.0).fixed_decimals(1)).changed() {
+                actions.push(Action::Orienter(id, cap, format!("cap {id:?}")));
+            }
+            ui.end_row();
         }
     });
     ui.separator();
@@ -985,7 +1296,23 @@ fn proprietes(ui: &mut egui::Ui, o: &Objet, types: &Types, actions: &mut Vec<Act
             }
             *carburant = (!plein).then_some(c);
         }
+        Detail::Construction { genre, niveau } => {
+            egui::ComboBox::from_label("Type")
+                .selected_text(types.constructions.get(genre.as_str()).map_or(genre.as_str(), |t| t.nom.as_str()))
+                .show_ui(ui, |ui| {
+                    for (cid, t) in &types.constructions {
+                        change |= ui.selectable_value(genre, cid.clone(), &t.nom).changed();
+                    }
+                });
+            let max = types.constructions.get(genre.as_str()).map_or(0, |t| t.niveaux.saturating_sub(1));
+            ui.horizontal(|ui| {
+                ui.label("Niveau")
+                    .on_hover_text("0 au sol ; 1 sur un élément du même type, au même centre et au même cap");
+                change |= ui.add(egui::DragValue::new(niveau).range(0..=max)).changed();
+            });
+        }
         Detail::Depot { rayon, stocks } => {
+            ui.label("Sans modèle : un point, un rayon, des stocks.");
             ui.horizontal(|ui| {
                 ui.label("Rayon (m)");
                 change |= ui.add(egui::DragValue::new(rayon).range(0.0..=5000.0).speed(1.0)).changed();
@@ -1049,9 +1376,14 @@ fn aide(racine: &mut egui::Ui, ed: &Edition) -> egui::Rect {
             }
             ui.separator();
             let texte = match ed.outil {
-                Outil::Poser(_) => "Clic : poser · Glisser : la carte · Échap ou clic droit : arrêter de poser",
+                Outil::Poser(Detail::Construction { .. }) => {
+                    "Clic : poser · R, Maj+R : tourner · Alt : sans accroche · Glisser : la carte · Échap ou clic droit : arrêter"
+                }
+                Outil::Poser(_) => {
+                    "Clic : poser · R, Maj+R : tourner · Glisser : la carte · Échap ou clic droit : arrêter de poser"
+                }
                 Outil::Choisir => {
-                    "Clic : choisir · Glisser un objet : le déplacer · Glisser ailleurs : la carte · Suppr · Ctrl+D : dupliquer · Ctrl+Z, Ctrl+Maj+Z · Ctrl+S"
+                    "Clic : choisir · Glisser un objet : le déplacer · R, Maj+R : le tourner · Glisser ailleurs : la carte · Suppr · Ctrl+D : dupliquer · Ctrl+Z, Ctrl+Maj+Z · Ctrl+S"
                 }
             };
             ui.weak(texte);
