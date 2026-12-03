@@ -52,6 +52,9 @@ const ECHELLE_NOMS: f32 = 3.0;
 const PAS_ROTATION: u8 = 16;
 /// Pas de R pour un élément accroché sur le côté d'une voisine : un quart de tour.
 const QUART: u8 = 64;
+/// Marge (m) au-delà de laquelle deux constructions ne partagent aucune case de 2 m : la
+/// diagonale d'une case, arrondie au-dessus.
+const MARGE_CASES: f32 = 3.0;
 /// Voisines examinées pour l'accroche, à moins de cette distance du curseur (m).
 const RAYON_VOISINS: f32 = 40.0;
 /// Écart de centre sous lequel un élément est sur un autre (m), comme au serveur.
@@ -66,10 +69,14 @@ impl Plugin for EditeurPlugin {
             // egui sur la caméra des traits (la dernière dessinée) : par-dessus le monde et les traits.
             .insert_resource(EguiGlobalSettings { auto_create_primary_context: false, ..default() })
             .init_resource::<Types>()
+            .init_resource::<Jugement>()
             .add_systems(Update, (attacher_egui, connaitre_types))
             .add_systems(
                 Update,
-                (souris.run_if(jeu_ouvert), dessiner).chain().after(EtapeImage::Dessin).before(EtapeImage::Modeles),
+                (souris.run_if(jeu_ouvert), juger, dessiner)
+                    .chain()
+                    .after(EtapeImage::Dessin)
+                    .before(EtapeImage::Modeles),
             )
             .add_systems(EguiPrimaryContextPass, interface);
     }
@@ -430,15 +437,37 @@ fn vues_constructions(doc: &Document, types: &Types) -> Vec<(Id, VueConstruction
         .collect()
 }
 
+/// Constructions du document et celles que le serveur refuserait, jugées une fois par image
+/// ([`juger`]) pour le dessin et les panneaux.
+#[derive(Resource, Default)]
+struct Jugement {
+    vues: Vec<(Id, VueConstruction)>,
+    refusees: BTreeMap<Id, &'static str>,
+}
+
+fn juger(ed: Res<Edition>, types: Res<Types>, state: Res<StateRes>, terrain: Res<Terrain>, mut j: ResMut<Jugement>) {
+    let vues = vues_constructions(&ed.doc, &types);
+    j.refusees = state.0.catalogue.as_ref().map(|c| refus(c, &vues, &terrain)).unwrap_or_default();
+    j.vues = vues;
+}
+
 /// Pourquoi le serveur refuserait chaque construction du document au démarrage (comme
 /// `constructions::deployer`) : case occupée (eau, bâtiment), rien dessous, emprise prise.
+/// Chaque construction n'est comparée qu'à ses voisines assez proches pour la recouvrir ou
+/// partager une case de 2 m avec elle : les autres ne changent rien au jugement.
 fn refus(catalogue: &Catalogue, vues: &[(Id, VueConstruction)], terrain: &Terrain) -> BTreeMap<Id, &'static str> {
     let emprise =
         |v: &VueConstruction| catalogue.constructions().get(usize::from(v.genre)).map(|t| Emprise::de(t, v.pos, v.cap));
+    // Demi-diagonale de chaque emprise : tout son contour est à moins de cette distance du centre.
+    let rayons: Vec<f32> = vues.iter().map(|(_, v)| emprise(v).map_or(0.0, |e| e.demi[0].hypot(e.demi[1]))).collect();
     let mut r = BTreeMap::new();
     for (k, (id, v)) in vues.iter().enumerate() {
-        let autres: Vec<VueConstruction> =
-            vues.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, (_, w))| *w).collect();
+        let autres: Vec<VueConstruction> = vues
+            .iter()
+            .enumerate()
+            .filter(|(j, (_, w))| *j != k && w.pos.distance(v.pos) <= rayons[k] + rayons[*j] + MARGE_CASES)
+            .map(|(_, (_, w))| *w)
+            .collect();
         let place = Placement {
             genre: v.genre,
             pos: v.pos,
@@ -837,7 +866,7 @@ fn dessiner(
     types: Res<Types>,
     (vue, globe, terrain, state): (Res<VueRes>, Res<GlobeRes>, Res<Terrain>, Res<StateRes>),
     fenetres: Query<&Window>,
-    vehicules: Res<VehiculesRes>,
+    (vehicules, jugement): (Res<VehiculesRes>, Res<Jugement>),
     mut poses: ResMut<PosesVehicules>,
     mut constructions: ResMut<PosesConstructions>,
     mut gizmos: Gizmos,
@@ -863,9 +892,8 @@ fn dessiner(
         rectangle(v, relief, r, Color::srgba(0.45, 0.8, 0.5, 0.6), &mut gizmos);
     }
     // Constructions : modèles du jeu, vermillon quand le serveur les refuserait.
-    let vues = vues_constructions(&ed.doc, &types);
-    let refusees = state.0.catalogue.as_ref().map(|cat| refus(cat, &vues, &terrain)).unwrap_or_default();
-    for (id, x) in &vues {
+    let Jugement { vues, refusees } = &*jugement;
+    for (id, x) in vues {
         let teinte = if refusees.contains_key(id) { Teinte::Refusee } else { Teinte::Batie };
         constructions.0.push(PoseConstruction {
             numero: numero((id.genre as u8, id.rang)),
@@ -1142,12 +1170,12 @@ fn interface(
     temps: Res<Time>,
     mut heure: ResMut<HeureImposee>,
     (terrain, fenetres, cameras): (Res<Terrain>, Query<&Window>, Query<(&Camera, &GlobalTransform)>),
+    jugement: Res<Jugement>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     let mut actions = Vec::new();
     raccourcis(ctx, &ed, &mut actions);
-    let vues = vues_constructions(&ed.doc, &types);
-    let refusees = state.0.catalogue.as_ref().map(|c| refus(c, &vues, &terrain)).unwrap_or_default();
+    let refusees = &jugement.refusees;
     // Racine des panneaux : tout l'écran, sur la couche du fond.
     let racine = egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect());
     let mut ui = egui::Ui::new(ctx.clone(), "racine".into(), racine);
@@ -1157,7 +1185,7 @@ fn interface(
         barre(&mut ui, &ed, &state, (&mut heure, maintenant), &mut actions),
         aide(&mut ui, &ed),
         palette(&mut ui, &mut ed, &types, &mut actions),
-        objets(&mut ui, &ed, &types, &refusees, &mut actions),
+        objets(&mut ui, &ed, &types, refusees, &mut actions),
     ];
     // Zone du monde : l'écran moins les panneaux.
     let [haut, bas, gauche, droite] = panneaux;

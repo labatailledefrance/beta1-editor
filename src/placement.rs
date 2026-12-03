@@ -8,6 +8,8 @@
 //! praticable : l'aperçu est exact sur un sol dégagé ; près de l'eau ou d'un bâtiment, le
 //! serveur décale les membres vers les cases libres.
 
+use std::sync::OnceLock;
+
 use beta1_common::geo::Pos;
 
 /// Côté d'une case du terrain (m).
@@ -19,13 +21,23 @@ const RAYON_DEPLOIEMENT: i32 = 50;
 /// Écart d'un soldat en formation (m), sans motorisation.
 pub const ECART_FORMATION: f32 = 3.0;
 
+/// Ordre des cases autour du point pour le cap `cap` (`beta1_common::formation::cases`) :
+/// 10 201 cases tournées et dédoublonnées dans un ensemble haché, calculées une fois par cap
+/// puis gardées (80 ko chacune) ; l'aperçu des groupes est refait à chaque image.
+fn ordre(cap: u8) -> &'static [(i32, i32)] {
+    /// Décalages (i, j) d'une formation, dans l'ordre de pose.
+    type Ordre = Box<[(i32, i32)]>;
+    static ORDRES: [OnceLock<Ordre>; 256] = [const { OnceLock::new() }; 256];
+    ORDRES[usize::from(cap)].get_or_init(|| beta1_common::formation::cases(cap, RAYON_DEPLOIEMENT).into_boxed_slice())
+}
+
 /// Places de `n` membres autour de `centre`, à `ecart` m au moins les unes des autres,
 /// la formation tournée du cap `cap` (1/256 de tour depuis l'est), comme le serveur sur un
 /// sol entièrement praticable ; dans la tile du centre.
 pub fn places(centre: Pos, n: usize, ecart: f32, cap: u8) -> Vec<Pos> {
     let mut places: Vec<Pos> = Vec::with_capacity(n);
     let (i0, j0) = (((centre.local[0] + 500.0) / CASE) as i32, ((centre.local[1] + 500.0) / CASE) as i32);
-    for (di, dj) in beta1_common::formation::cases(cap, RAYON_DEPLOIEMENT) {
+    for &(di, dj) in ordre(cap) {
         let (i, j) = (i0 + di, j0 + dj);
         if !(0..GRID).contains(&i) || !(0..GRID).contains(&j) {
             continue;
