@@ -120,6 +120,18 @@ pub struct Document {
     sans_zombie: Vec<Rectangle>,
 }
 
+/// Scénario vide, point de départ d'un nouveau fichier : les champs que le serveur exige,
+/// zombies au départ comme la partie officielle (un par habitant en métropole).
+pub const SCENARIO_VIDE: &str = r#"# Scénario écrit avec l'éditeur de scénario de La Bataille de France.
+[scenario]
+graine = 1
+# Zombies par habitant en métropole (A-10) ; l'outre-mer est humain.
+densite_zombies = 1.0
+type_zombie = "ordinaire"
+zones_peuplees = ["LAMB93"]
+tiles_actives = []
+"#;
+
 /// Arrondi des coordonnées écrites (m) : au décimètre.
 const ARRONDI: f64 = 10.0;
 
@@ -590,6 +602,16 @@ stocks = { "f-34" = 20000.0 }
                 .is_err()
         );
         assert!(Document::lire("[scenario\n").is_err());
+    }
+
+    #[test]
+    fn scenario_vide() {
+        let mut d = Document::lire(SCENARIO_VIDE).unwrap();
+        assert!(d.objets().is_empty() && d.tiles_actives().is_empty());
+        let lieu = Lieu { zone: 0, x: 104850.0, y: 6848500.0 };
+        d.ajouter(lieu, &Detail::Aeronef { genre: "nh90-caiman-tth".into(), carburant: None }).unwrap();
+        assert!(d.texte().starts_with(SCENARIO_VIDE));
+        assert_eq!(Document::lire(&d.texte()).unwrap().objets().len(), 1);
     }
 
     #[test]

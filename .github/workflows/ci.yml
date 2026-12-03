@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ["v*"]
 
 permissions: {}
 
@@ -31,3 +32,17 @@ jobs:
     uses: labatailledefrance/.github/.github/workflows/dco.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
     permissions:
       contents: read
+  # Binaire Linux signé et attesté, publié en release, sur un tag.
+  binaire:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [rust, securite]
+    uses: labatailledefrance/.github/.github/workflows/binaire.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
+    with:
+      package: beta1-editor
+      bin: labatailledefrance-editeur
+      nom: labatailledefrance-editeur
+      paquets: libasound2-dev
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
