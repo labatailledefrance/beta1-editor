@@ -32,6 +32,7 @@ use beta1_common::geo::{Pos, ZONES};
 use beta1_common::protocol::{BATIE, PhaseVol};
 
 use crate::document::{Detail, Document, Genre, Id, Lieu, Objet, Rectangle, lieu_de, pos_de};
+use crate::ensemble::{Copie, centre, chaine, coller, copier, tourner_autour};
 use crate::historique::Historique;
 use crate::placement::{ECART_FORMATION, places, plus_proche};
 
@@ -83,10 +84,21 @@ pub enum Outil {
     Poser(Detail),
 }
 
-/// Un objet qu'on glisse : décalage (m) du curseur à l'objet, pour qu'il ne saute pas.
+/// Objets qu'on glisse : celui qu'on a attrapé, le décalage (m) du curseur à lui (pour
+/// qu'il ne saute pas) et les lieux de départ de la sélection, qui le suit.
 struct Glisse {
     id: Id,
     decalage: [f32; 2],
+    depart: Vec<(Id, Lieu)>,
+}
+
+/// Pose à la chaîne (glisser en posant une construction) : le premier élément, accroché
+/// comme au clic, puis ceux qui s'alignent derrière lui jusqu'au curseur, chacun avec le
+/// refus que le serveur lui opposerait.
+struct Chaine {
+    premier: Placement,
+    centres: Vec<Pos>,
+    elements: Vec<Placement>,
 }
 
 /// Le fichier ouvert et l'état de l'édition.
@@ -97,7 +109,8 @@ pub struct Edition {
     /// Texte du fichier sur le disque, à la lecture ou au dernier enregistrement.
     disque: String,
     historique: Historique,
-    selection: Option<Id>,
+    /// Objets choisis, dans l'ordre du choix.
+    selection: Vec<Id>,
     survol: Option<Id>,
     outil: Outil,
     /// Point du sol sous le curseur.
@@ -117,6 +130,12 @@ pub struct Edition {
     cap_pose: u8,
     /// Construction qu'on pose, accrochée sous le curseur.
     placement: Option<Placement>,
+    /// Objets copiés (Ctrl+C, Ctrl+X), à coller sous le curseur (Ctrl+V).
+    presse_papiers: Vec<Copie>,
+    /// Rectangle de sélection (Maj + glisser) : ses coins à l'écran.
+    boite: Option<[Vec2; 2]>,
+    /// Pose à la chaîne en cours.
+    chaine: Option<Chaine>,
 }
 
 impl Edition {
@@ -127,7 +146,7 @@ impl Edition {
             doc,
             disque: texte,
             historique: Historique::default(),
-            selection: None,
+            selection: Vec::new(),
             survol: None,
             outil: Outil::Choisir,
             curseur: None,
@@ -139,6 +158,60 @@ impl Edition {
             filtre: String::new(),
             cap_pose: NORD,
             placement: None,
+            presse_papiers: Vec::new(),
+            boite: None,
+            chaine: None,
+        }
+    }
+
+    fn choisi(&self, id: Id) -> bool {
+        self.selection.contains(&id)
+    }
+
+    /// L'objet choisi, s'il est seul.
+    fn seul(&self) -> Option<Id> {
+        match self.selection[..] {
+            [id] => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Objets choisis, dans l'ordre du document.
+    fn objets_choisis(&self) -> Vec<&Objet> {
+        self.doc.objets().iter().filter(|o| self.selection.contains(&o.id)).collect()
+    }
+
+    /// Pose des objets en un pas d'historique (collage, duplication, chaîne), puis les
+    /// choisit ; rend leur nombre.
+    fn poser_objets(&mut self, t: f64, objets: &[(Lieu, f64, Detail)]) -> usize {
+        let ids = self.appliquer(None, t, |doc| {
+            let mut ids = Vec::with_capacity(objets.len());
+            for (lieu, cap, d) in objets {
+                let id = doc.ajouter(*lieu, d)?;
+                if id.genre.a_un_cap() && *cap != 0.0 {
+                    doc.tourner(id, *cap)?;
+                }
+                ids.push(id);
+            }
+            Ok(ids)
+        });
+        match ids {
+            Some(ids) if !ids.is_empty() => {
+                let n = ids.len();
+                self.selection = ids;
+                n
+            }
+            _ => 0,
+        }
+    }
+
+    /// Supprime les objets choisis, en un pas d'historique.
+    fn supprimer_choisis(&mut self, t: f64) {
+        // Du dernier rang au premier dans chaque genre : les rangs qui restent à supprimer ne bougent pas.
+        let mut ids = self.selection.clone();
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        if self.appliquer(None, t, |doc| ids.iter().try_for_each(|id| doc.supprimer(*id))).is_some() {
+            self.selection.clear();
         }
     }
 
@@ -174,10 +247,10 @@ impl Edition {
         match Document::lire(texte) {
             Ok(d) => {
                 self.doc = d;
-                if self.selection.is_some_and(|id| self.doc.objet(id).is_none()) {
-                    self.selection = None;
-                }
+                let doc = &self.doc;
+                self.selection.retain(|id| doc.objet(*id).is_some());
                 self.glisse = None;
+                self.chaine = None;
             }
             Err(e) => self.message = Some((e, true)),
         }
@@ -527,46 +600,128 @@ fn souris(
     }
     let rayon = (PIXELS_CLIC * v.echelle).max(RAYON_CLIC_MIN);
     ed.survol = match (&ed.outil, &ed.glisse, p) {
-        (Outil::Choisir, None, Some(p)) => plus_proche(prises(&ed.doc, &types), p, rayon),
+        (Outil::Choisir, None, Some(p)) if ed.boite.is_none() => plus_proche(prises(&ed.doc, &types), p, rayon),
         (_, Some(g), _) => Some(g.id),
         _ => None,
     };
+    let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let t = temps.elapsed_secs_f64();
     if boutons.just_pressed(MouseButton::Right) && !ed.sur_egui {
         match ed.outil {
             Outil::Poser(_) => ed.outil = Outil::Choisir,
-            Outil::Choisir => ed.selection = None,
+            Outil::Choisir => ed.selection.clear(),
         }
+        ed.chaine = None;
     }
     if boutons.just_pressed(MouseButton::Left) && !ed.sur_egui {
         ed.appui = curseur.map(|c| (c, false));
-        if let (Outil::Choisir, Some(id), Some(p)) = (&ed.outil, ed.survol, p) {
-            ed.selection = Some(id);
-            if let Some(q) = ed.doc.objet(id).and_then(|o| pos_de(o.lieu)) {
-                ed.glisse = Some(Glisse { id, decalage: p.vector_to(q) });
+        match (&ed.outil, ed.survol, p) {
+            // Sur un objet : il est choisi (avec la sélection, s'il en est) ; un glisser emmène la sélection.
+            (Outil::Choisir, Some(id), Some(p)) if !maj => {
+                if !ed.choisi(id) {
+                    ed.selection = vec![id];
+                }
+                let depart: Vec<(Id, Lieu)> = ed.objets_choisis().iter().map(|o| (o.id, o.lieu)).collect();
+                if let Some(q) = ed.doc.objet(id).and_then(|o| pos_de(o.lieu)) {
+                    ed.glisse = Some(Glisse { id, decalage: p.vector_to(q), depart });
+                }
             }
+            // Maj + glisser ailleurs : un rectangle de sélection.
+            (Outil::Choisir, None, _) if maj => ed.boite = curseur.map(|c| [c, c]),
+            // Une construction : le premier élément d'une chaîne, si l'on glisse.
+            (Outil::Poser(Detail::Construction { .. }), _, Some(_)) => {
+                ed.chaine =
+                    ed.placement.clone().map(|premier| Chaine { premier, centres: Vec::new(), elements: Vec::new() });
+            }
+            _ => {}
         }
     }
     if let (Some((debut, bouge)), Some(c)) = (ed.appui.as_mut(), curseur) {
         *bouge |= debut.distance(c) > GLISSER;
     }
-    // Glisser un objet : il suit le curseur ; un seul pas dans l'historique.
-    if boutons.pressed(MouseButton::Left)
-        && ed.appui.is_some_and(|(_, bouge)| bouge)
-        && let (Some(g), Some(p)) = (&ed.glisse, p)
-    {
-        let (id, lieu) = (g.id, lieu_de(p.offset(g.decalage)));
-        let cle = format!("glisser {id:?}");
-        ed.appui = ed.appui.map(|(c, _)| (c, true));
-        let t = temps.elapsed_secs_f64();
-        ed.appliquer(Some(&cle), t, |d| d.deplacer(id, lieu));
+    if boutons.pressed(MouseButton::Left) && ed.appui.is_some_and(|(_, bouge)| bouge) {
+        // Glisser la sélection : elle suit le curseur ; un seul pas dans l'historique.
+        if let (Some(g), Some(p)) = (&ed.glisse, p) {
+            let cible = lieu_de(p.offset(g.decalage));
+            let cle = format!("glisser {:?}", g.id);
+            let lieux: Vec<(Id, Lieu)> = match g.depart.iter().find(|(i, _)| *i == g.id) {
+                // Seul, un objet peut changer de zone ; à plusieurs, ils restent dans la leur.
+                Some(_) if g.depart.len() == 1 => vec![(g.id, cible)],
+                Some((_, l)) if l.zone == cible.zone => {
+                    let (dx, dy) = (cible.x - l.x, cible.y - l.y);
+                    g.depart
+                        .iter()
+                        .filter(|(_, d)| d.zone == l.zone)
+                        .map(|(i, d)| (*i, Lieu { x: d.x + dx, y: d.y + dy, ..*d }))
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            if !lieux.is_empty() {
+                ed.appliquer(Some(&cle), t, |d| d.deplacer_plusieurs(&lieux));
+            }
+        }
+        if let (Some(b), Some(c)) = (ed.boite.as_mut(), curseur) {
+            b[1] = c;
+        }
+        // Chaîne : les éléments alignés du premier au curseur, revus quand ils changent.
+        let revue = match (&ed.chaine, p, &state.0.catalogue) {
+            (Some(ch), Some(p), Some(cat)) => cat.constructions().get(usize::from(ch.premier.genre)).and_then(|tc| {
+                let centres = chaine(ch.premier.pos, ch.premier.cap, tc.longueur, tc.largeur, p);
+                (centres != ch.centres).then(|| {
+                    let voisins: Vec<VueConstruction> =
+                        vues_constructions(&ed.doc, &types).into_iter().map(|(_, v)| v).collect();
+                    let elements = valider_chaine(cat, &ch.premier, &centres, &voisins, &terrain);
+                    (centres, elements)
+                })
+            }),
+            _ => None,
+        };
+        if let (Some((centres, elements)), Some(ch)) = (revue, ed.chaine.as_mut()) {
+            ch.centres = centres;
+            ch.elements = elements;
+        }
     }
     if boutons.just_released(MouseButton::Left) {
         let clic = ed.appui.take().is_some_and(|(_, bouge)| !bouge);
-        let glisse = ed.glisse.take();
-        if clic && !ed.sur_egui {
+        ed.glisse = None;
+        let boite = ed.boite.take();
+        let chaine = ed.chaine.take();
+        if let Some([a, b]) = boite.filter(|_| !clic) {
+            // Rectangle : les objets dont le point tombe dedans, à l'écran.
+            let r = Rect::from_corners(a, b);
+            let h = fenetres.single().map_or(720.0, |f| f.height());
+            let relief = (v.distance(h) <= beta1_client::relief::VISIBLE).then_some(&*terrain);
+            if let Some((cam, gt)) = cameras.iter().find(|(c, _)| c.order == 0) {
+                let dedans = |o: &&Objet| {
+                    pos_de(o.lieu)
+                        .and_then(|q| cam.world_to_viewport(gt, sol(v, relief, q)).ok())
+                        .is_some_and(|e| r.contains(e))
+                };
+                ed.selection = ed.doc.objets().iter().filter(dedans).map(|o| o.id).collect();
+            }
+        } else if let (Some(ch), false, Outil::Poser(Detail::Construction { genre, .. })) =
+            (chaine, clic, ed.outil.clone())
+        {
+            // Chaîne : les éléments que le serveur accepterait, en un pas d'historique.
+            let bons: Vec<(Lieu, f64, Detail)> = ch
+                .elements
+                .iter()
+                .filter(|x| x.refus.is_none())
+                .map(|x| {
+                    let d = Detail::Construction { genre: genre.clone(), niveau: x.niveau };
+                    (lieu_de(x.pos), degres_scenario(x.cap), d)
+                })
+                .collect();
+            let refuses = ch.elements.len() - bons.len();
+            let n = ed.poser_objets(t, &bons);
+            ed.message = Some(match refuses {
+                0 => (format!("{n} élément(s) posé(s)"), false),
+                r => (format!("{n} élément(s) posé(s) ; {r} refusé(s) (vermillon), laissé(s)"), true),
+            });
+        } else if clic && !ed.sur_egui {
             match (ed.outil.clone(), p) {
                 (Outil::Poser(d), Some(p)) => {
-                    let t = temps.elapsed_secs_f64();
                     // Une construction se pose là où elle s'accroche, à son niveau et à son cap.
                     let (lieu, d, cap) = match (&d, &ed.placement) {
                         (Detail::Construction { .. }, Some(Placement { refus: Some(r), .. })) => {
@@ -580,22 +735,82 @@ fn souris(
                         ),
                         _ => (lieu_de(p), d.clone(), degres_scenario(ed.cap_pose)),
                     };
-                    let pose = ed.appliquer(None, t, |doc| {
-                        let id = doc.ajouter(lieu, &d)?;
-                        if id.genre.a_un_cap() {
-                            doc.tourner(id, cap)?;
-                        }
-                        Ok(id)
-                    });
-                    if let Some(id) = pose {
-                        ed.selection = Some(id);
-                    }
+                    ed.poser_objets(t, &[(lieu, cap, d)]);
                 }
-                (Outil::Choisir, _) if glisse.is_none() && ed.survol.is_none() => ed.selection = None,
+                // Maj + clic : l'objet entre dans la sélection ou en sort ; clic : lui seul ; ailleurs : plus rien.
+                (Outil::Choisir, _) => match ed.survol {
+                    Some(id) if maj => match ed.selection.iter().position(|s| *s == id) {
+                        Some(k) => {
+                            ed.selection.remove(k);
+                        }
+                        None => ed.selection.push(id),
+                    },
+                    Some(id) => ed.selection = vec![id],
+                    None if !maj => ed.selection.clear(),
+                    None => {}
+                },
                 _ => {}
             }
         }
     }
+}
+
+/// Les éléments d'une chaîne aux `centres`, du premier (tel qu'accroché) aux suivants,
+/// chacun avec le refus que le serveur lui opposerait : recouvrement, eau ou bâtiment,
+/// rien dessous. Un élément empilé se pose au centre exact de celui du dessous.
+fn valider_chaine(
+    catalogue: &Catalogue,
+    premier: &Placement,
+    centres: &[Pos],
+    voisins: &[VueConstruction],
+    terrain: &Terrain,
+) -> Vec<Placement> {
+    let mut faits: Vec<VueConstruction> = voisins.to_vec();
+    let mut r = Vec::with_capacity(centres.len());
+    for (k, &c) in centres.iter().enumerate() {
+        let x = if k == 0 {
+            premier.clone()
+        } else if premier.niveau == 0 {
+            let Some(mut x) =
+                placer(catalogue, premier.genre, c, premier.cap, true, &faits, &[], |q| terrain.altitude(q))
+            else {
+                continue;
+            };
+            if x.refus.is_none() && terrain_refuse(catalogue, &x, &faits, |t, k| terrain.constructible(t, k)) {
+                x.refus = Some("Sur l'eau, un bâtiment ou hors de la zone");
+            }
+            x
+        } else {
+            let dessous = faits
+                .iter()
+                .filter(|w| w.genre == premier.genre && w.cap == premier.cap && w.niveau + 1 == premier.niveau)
+                .filter(|w| w.pos.distance(c) < 0.5)
+                .min_by(|a, b| a.pos.distance(c).total_cmp(&b.pos.distance(c)));
+            let pos = dessous.map_or(c, |w| w.pos);
+            let pris = faits
+                .iter()
+                .any(|w| w.genre == premier.genre && w.niveau == premier.niveau && w.pos.distance(pos) < EMPILE);
+            let refus = match (dessous, pris) {
+                (None, _) => Some("Rien dessous"),
+                (_, true) => Some("Déjà un élément à ce niveau"),
+                _ => None,
+            };
+            Placement { pos, accroche: Accroche::Dessus, remblai: 0.0, refus, ..premier.clone() }
+        };
+        if x.refus.is_none() {
+            faits.push(VueConstruction {
+                numero: u32::MAX - k as u32,
+                pos: x.pos,
+                genre: x.genre,
+                cap: x.cap,
+                niveau: x.niveau,
+                avancement: BATIE,
+                drapeaux: 0,
+            });
+        }
+        r.push(x);
+    }
+    r
 }
 
 /// Numéro d'un modèle posé : stable tant que l'objet, son rang et son modèle ne changent
@@ -661,7 +876,18 @@ fn dessiner(
             teinte,
         });
     }
-    if let (Outil::Poser(Detail::Construction { .. }), Some(x)) = (&ed.outil, &ed.placement) {
+    if let Some(ch) = ed.chaine.as_ref().filter(|ch| !ch.elements.is_empty()) {
+        for (k, x) in ch.elements.iter().enumerate() {
+            constructions.0.push(PoseConstruction {
+                numero: numero(("chaine", k)),
+                genre: x.genre,
+                pos: x.pos,
+                cap: x.cap,
+                niveau: x.niveau,
+                teinte: if x.refus.is_some() { Teinte::Refusee } else { Teinte::Fantome },
+            });
+        }
+    } else if let (Outil::Poser(Detail::Construction { .. }), Some(x)) = (&ed.outil, &ed.placement) {
         constructions.0.push(PoseConstruction {
             numero: numero("fantome"),
             genre: x.genre,
@@ -680,7 +906,7 @@ fn dessiner(
         let Some(p) = pos_de(o.lieu) else { continue };
         let couleur = if !types.inconnus(o).is_empty() || refusees.contains_key(&o.id) {
             c.erreur
-        } else if ed.selection == Some(o.id) {
+        } else if ed.choisi(o.id) {
             c.choisi
         } else if ed.survol == Some(o.id) {
             c.survol
@@ -689,17 +915,21 @@ fn dessiner(
         } else {
             c.objet
         };
-        let choisi = ed.selection == Some(o.id);
+        let choisi = ed.choisi(o.id);
         let x = vues.iter().find(|(id, _)| *id == o.id).and_then(|(_, x)| emprise(x.genre, x.pos, x.cap));
         d.objet(&(o.id.genre as u8, o.id.rang), p, cap_scenario(o.cap), &o.detail, x, couleur, choisi);
     }
     match (&ed.outil, ed.curseur) {
         (Outil::Poser(Detail::Construction { .. }), _) => {
-            if let Some(x) = &ed.placement
-                && let Some(e) = emprise(x.genre, x.pos, x.cap)
-            {
-                let couleur = if x.refus.is_some() { c.erreur } else { c.choisi.with_alpha(0.7) };
-                d.emprise(&e, couleur);
+            let montres: Vec<&Placement> = match &ed.chaine {
+                Some(ch) if !ch.elements.is_empty() => ch.elements.iter().collect(),
+                _ => ed.placement.iter().collect(),
+            };
+            for x in montres {
+                if let Some(e) = emprise(x.genre, x.pos, x.cap) {
+                    let couleur = if x.refus.is_some() { c.erreur } else { c.choisi.with_alpha(0.7) };
+                    d.emprise(&e, couleur);
+                }
             }
         }
         (Outil::Poser(detail), Some(p)) => {
@@ -884,8 +1114,15 @@ enum Action {
     Orienter(Id, f64, String),
     /// R (1) ou Maj+R (-1) : tourner l'objet choisi, ou celui qu'on pose.
     Tourner(i8),
-    Supprimer(Id),
-    Dupliquer(Id),
+    /// Ajouter un objet à la sélection, ou l'en retirer (Maj + clic dans la liste).
+    Basculer(Id),
+    ToutChoisir,
+    /// Supprimer, dupliquer, copier, couper les objets choisis ; coller sous le curseur.
+    Supprimer,
+    Dupliquer,
+    Copier,
+    Couper,
+    Coller,
     Enregistrer(bool),
     Recharger,
     Annuler,
@@ -946,8 +1183,21 @@ fn interface(
         panneaux.iter().any(|r| r.contains(p)) || ctx.layer_id_at(p).is_some_and(|l| l.order != egui::Order::Background)
     });
     ed.sur_egui = sur || ctx.egui_is_using_pointer();
-    // Le curseur sur un panneau, sur un objet à attraper, ou un objet qu'on glisse : pas à la caméra.
-    let souris = ed.sur_egui || ed.survol.is_some() || ed.glisse.is_some();
+    // Le curseur sur un panneau, sur un objet à attraper, un objet qu'on glisse, un rectangle
+    // de sélection, ou une construction à poser (glisser : à la chaîne) : pas à la caméra.
+    let pose = matches!(ed.outil, Outil::Poser(Detail::Construction { .. })) && ed.placement.is_some();
+    let souris = ed.sur_egui || ed.survol.is_some() || ed.glisse.is_some() || ed.boite.is_some() || pose;
+    if let Some([a, b]) = ed.boite {
+        let r = egui::Rect::from_two_pos(egui::pos2(a.x, a.y), egui::pos2(b.x, b.y));
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "boite".into()));
+        p.rect_filled(r, 0.0, egui::Color32::from_rgba_unmultiplied(0x86, 0xa3, 0xc9, 30));
+        p.rect_stroke(
+            r,
+            0.0,
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(0x86, 0xa3, 0xc9)),
+            egui::StrokeKind::Inside,
+        );
+    }
     // Un champ de saisie, ou Ctrl enfoncé (Ctrl+S, Ctrl+D…) : les lettres ne bougent pas la caméra.
     let clavier = ctx.egui_wants_keyboard_input() || ctx.input(|i| i.modifiers.command);
     if externe.souris != souris || externe.clavier != clavier {
@@ -956,7 +1206,14 @@ fn interface(
     let t = temps.elapsed_secs_f64();
     for a in actions {
         match a {
-            Action::Choisir(id) => ed.selection = Some(id),
+            Action::Choisir(id) => ed.selection = vec![id],
+            Action::Basculer(id) => match ed.selection.iter().position(|s| *s == id) {
+                Some(k) => {
+                    ed.selection.remove(k);
+                }
+                None => ed.selection.push(id),
+            },
+            Action::ToutChoisir => ed.selection = ed.doc.objets().iter().map(|o| o.id).collect(),
             Action::Centrer(l) => {
                 if let (Some(v), Some(p)) = (&mut vue.0, pos_de(l)) {
                     v.centre = p;
@@ -965,7 +1222,7 @@ fn interface(
             }
             Action::Outil(o) => {
                 ed.outil = o;
-                ed.selection = None;
+                ed.selection.clear();
             }
             Action::Modifier(id, d, cle) => {
                 ed.appliquer(Some(&cle), t, |doc| doc.modifier(id, &d));
@@ -979,7 +1236,7 @@ fn interface(
             Action::Tourner(sens) => {
                 // R : un seizième de tour dans le sens direct (comme au jeu), Maj+R en arrière.
                 let tourner = |cap: u8, pas: u8| if sens > 0 { cap.wrapping_add(pas) } else { cap.wrapping_sub(pas) };
-                match (&ed.outil, ed.selection) {
+                match (&ed.outil, ed.seul()) {
                     (Outil::Poser(_), _) => {
                         // Accrochée sur le côté d'une voisine : un quart de tour depuis l'orientation montrée.
                         ed.cap_pose = match &ed.placement {
@@ -992,26 +1249,56 @@ fn interface(
                         let cap = degres_scenario(tourner(cap_scenario(o.cap), PAS_ROTATION));
                         ed.appliquer(None, t, |doc| doc.tourner(id, cap));
                     }
+                    // Plusieurs : la sélection tourne d'un bloc autour de son centre.
+                    (Outil::Choisir, None) if ed.selection.len() > 1 => {
+                        let objets: Vec<Objet> = ed.objets_choisis().into_iter().cloned().collect();
+                        let lieux: Vec<Lieu> = objets.iter().map(|o| o.lieu).collect();
+                        let Some(c) = centre(&lieux) else { continue };
+                        let degres = -f64::from(sens) * f64::from(PAS_ROTATION) * 360.0 / 256.0;
+                        ed.appliquer(None, t, |doc| {
+                            for o in objets.iter().filter(|o| o.lieu.zone == c.zone) {
+                                doc.deplacer(o.id, tourner_autour(o.lieu, c, degres))?;
+                                if o.id.genre.a_un_cap() {
+                                    doc.tourner(o.id, degres_scenario(tourner(cap_scenario(o.cap), PAS_ROTATION)))?;
+                                }
+                            }
+                            Ok(())
+                        });
+                    }
                     _ => {}
                 }
             }
-            Action::Supprimer(id) => {
-                if ed.appliquer(None, t, |doc| doc.supprimer(id)).is_some() {
-                    ed.selection = None;
+            Action::Supprimer => ed.supprimer_choisis(t),
+            Action::Dupliquer => {
+                let copies = copier(&ed.objets_choisis());
+                let lieux: Vec<Lieu> = ed.objets_choisis().iter().map(|o| o.lieu).collect();
+                if let Some(c) = centre(&lieux) {
+                    let ailleurs = Lieu { x: c.x + f64::from(DECALAGE_DOUBLE), ..c };
+                    ed.poser_objets(t, &coller(&copies, ailleurs));
                 }
             }
-            Action::Dupliquer(id) => {
-                let Some(o) = ed.doc.objet(id).cloned() else { continue };
-                let lieu = Lieu { x: o.lieu.x + f64::from(DECALAGE_DOUBLE), ..o.lieu };
-                let double = ed.appliquer(None, t, |doc| {
-                    let n = doc.ajouter(lieu, &o.detail)?;
-                    if o.cap != 0.0 {
-                        doc.tourner(n, o.cap)?;
-                    }
-                    Ok(n)
-                });
-                if let Some(n) = double {
-                    ed.selection = Some(n);
+            Action::Copier => {
+                let copies = copier(&ed.objets_choisis());
+                if !copies.is_empty() {
+                    ed.message = Some((format!("{} objet(s) copié(s)", copies.len()), false));
+                    ed.presse_papiers = copies;
+                }
+            }
+            Action::Couper => {
+                let copies = copier(&ed.objets_choisis());
+                if !copies.is_empty() {
+                    ed.message = Some((format!("{} objet(s) coupé(s)", copies.len()), false));
+                    ed.presse_papiers = copies;
+                    ed.supprimer_choisis(t);
+                }
+            }
+            Action::Coller => {
+                // Sous le curseur, sinon au centre de la vue.
+                let ici = ed.curseur.or(vue.0.as_ref().map(|v| v.centre)).map(lieu_de);
+                if let (Some(ici), false) = (ici, ed.presse_papiers.is_empty()) {
+                    let objets = coller(&ed.presse_papiers, ici);
+                    let n = ed.poser_objets(t, &objets);
+                    ed.message = Some((format!("{n} objet(s) collé(s)"), false));
                 }
             }
             Action::Enregistrer(forcer) => ed.enregistrer(forcer, refusees.len()),
@@ -1035,19 +1322,28 @@ fn raccourcis(ctx: &egui::Context, ed: &Edition, actions: &mut Vec<Action>) {
     } else if raccourci(Modifiers::COMMAND, Key::Z) {
         actions.push(Action::Annuler);
     }
-    if let Some(id) = ed.selection
-        && raccourci(Modifiers::COMMAND, Key::D)
-    {
-        actions.push(Action::Dupliquer(id));
+    if !ed.selection.is_empty() && raccourci(Modifiers::COMMAND, Key::D) {
+        actions.push(Action::Dupliquer);
     }
     // Hors d'un champ de saisie seulement : Suppr et Échap y servent au texte.
     if ctx.egui_wants_keyboard_input() {
         return;
     }
-    if let Some(id) = ed.selection
-        && ctx.input(|i| i.key_pressed(Key::Delete))
-    {
-        actions.push(Action::Supprimer(id));
+    if !ed.selection.is_empty() && ctx.input(|i| i.key_pressed(Key::Delete)) {
+        actions.push(Action::Supprimer);
+    }
+    // Presse-papiers de l'éditeur (hors d'un champ de saisie, où ils servent au texte).
+    if raccourci(Modifiers::COMMAND, Key::C) {
+        actions.push(Action::Copier);
+    }
+    if raccourci(Modifiers::COMMAND, Key::X) {
+        actions.push(Action::Couper);
+    }
+    if raccourci(Modifiers::COMMAND, Key::V) {
+        actions.push(Action::Coller);
+    }
+    if raccourci(Modifiers::COMMAND, Key::A) {
+        actions.push(Action::ToutChoisir);
     }
     if ctx.input(|i| i.key_pressed(Key::Escape)) {
         actions.push(Action::Outil(Outil::Choisir));
@@ -1220,8 +1516,10 @@ fn objets(
                             if !types.inconnus(o).is_empty() || refusees.contains_key(&o.id) {
                                 nom = format!("⚠ {nom}");
                             }
-                            let r = ui.selectable_label(ed.selection == Some(o.id), nom);
-                            if r.clicked() {
+                            let r = ui.selectable_label(ed.choisi(o.id), nom);
+                            if r.clicked() && ui.input(|i| i.modifiers.shift) {
+                                actions.push(Action::Basculer(o.id));
+                            } else if r.clicked() {
                                 actions.push(Action::Choisir(o.id));
                                 actions.push(Action::Centrer(o.lieu));
                             }
@@ -1231,11 +1529,12 @@ fn objets(
             }
         });
         ui.separator();
-        match ed.selection.and_then(|id| ed.doc.objet(id)) {
-            Some(o) => proprietes(ui, o, types, refusees.get(&o.id).copied(), actions),
-            None => {
+        match (ed.seul().and_then(|id| ed.doc.objet(id)), ed.selection.len()) {
+            (Some(o), _) => proprietes(ui, o, types, refusees.get(&o.id).copied(), actions),
+            (None, 0) => {
                 ui.weak("Aucun objet choisi.");
             }
+            (None, n) => plusieurs(ui, ed, n, refusees, actions),
         }
     });
     r.response.rect
@@ -1392,10 +1691,47 @@ fn proprietes(ui: &mut egui::Ui, o: &Objet, types: &Types, refus: Option<&str>, 
             actions.push(Action::Centrer(o.lieu));
         }
         if ui.button("Dupliquer").on_hover_text("Ctrl+D").clicked() {
-            actions.push(Action::Dupliquer(id));
+            actions.push(Action::Dupliquer);
         }
         if ui.button("Supprimer").on_hover_text("Suppr").clicked() {
-            actions.push(Action::Supprimer(id));
+            actions.push(Action::Supprimer);
+        }
+    });
+}
+
+/// Plusieurs objets choisis : leur nombre par genre, et ce qu'on fait d'un bloc.
+fn plusieurs(
+    ui: &mut egui::Ui,
+    ed: &Edition,
+    n: usize,
+    refusees: &BTreeMap<Id, &'static str>,
+    actions: &mut Vec<Action>,
+) {
+    ui.heading(format!("{n} objets choisis"));
+    for genre in Genre::TOUS {
+        let k = ed.selection.iter().filter(|id| id.genre == genre).count();
+        if k > 0 {
+            ui.label(format!("{} : {k}", genre.titre()));
+        }
+    }
+    let refus = ed.selection.iter().filter(|id| refusees.contains_key(id)).count();
+    if refus > 0 {
+        ui.colored_label(egui::Color32::from_rgb(0xff, 0x9a, 0x85), format!("⚠ {refus} refusé(s) par le serveur"));
+    }
+    ui.weak("Glisser l'un d'eux : tous suivent · R, Maj+R : tourner le bloc");
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Copier").on_hover_text("Ctrl+C").clicked() {
+            actions.push(Action::Copier);
+        }
+        if ui.button("Couper").on_hover_text("Ctrl+X").clicked() {
+            actions.push(Action::Couper);
+        }
+        if ui.button("Dupliquer").on_hover_text("Ctrl+D").clicked() {
+            actions.push(Action::Dupliquer);
+        }
+        if ui.button("Supprimer").on_hover_text("Suppr").clicked() {
+            actions.push(Action::Supprimer);
         }
     });
 }
@@ -1415,13 +1751,13 @@ fn aide(racine: &mut egui::Ui, ed: &Edition) -> egui::Rect {
             ui.separator();
             let texte = match ed.outil {
                 Outil::Poser(Detail::Construction { .. }) => {
-                    "Clic : poser · R, Maj+R : tourner · Alt : sans accroche · Glisser : la carte · Échap ou clic droit : arrêter"
+                    "Clic : poser · Glisser : poser à la chaîne · R, Maj+R : tourner · Alt : sans accroche · ZQSD : la carte · Échap ou clic droit : arrêter"
                 }
                 Outil::Poser(_) => {
                     "Clic : poser · R, Maj+R : tourner · Glisser : la carte · Échap ou clic droit : arrêter de poser"
                 }
                 Outil::Choisir => {
-                    "Clic : choisir · Glisser un objet : le déplacer · R, Maj+R : le tourner · Glisser ailleurs : la carte · Suppr · Ctrl+D : dupliquer · Ctrl+Z, Ctrl+Maj+Z · Ctrl+S"
+                    "Clic : choisir · Maj+clic : ajouter, retirer · Maj+glisser : rectangle · Glisser un objet : déplacer la sélection · R, Maj+R : tourner · Glisser ailleurs : la carte · Suppr · Ctrl+C, X, V : copier, couper, coller · Ctrl+D : dupliquer · Ctrl+A : tout · Ctrl+Z, Ctrl+Maj+Z · Ctrl+S"
                 }
             };
             ui.weak(texte);
@@ -1445,7 +1781,7 @@ fn noms(
 ) {
     let police = egui::FontId::proportional(13.0);
     for o in ed.doc.objets() {
-        let choisi = ed.selection == Some(o.id);
+        let choisi = ed.choisi(o.id);
         if v.echelle > ECHELLE_NOMS && !choisi {
             continue;
         }
