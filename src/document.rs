@@ -1,6 +1,7 @@
 //! Le fichier du scénario : un document TOML lu et réécrit par `toml_edit`, qui garde les
 //! commentaires, l'ordre et la mise en forme. L'éditeur ne touche que les entrées qu'il
-//! sait poser (`[[scenario.groupes]]`, `[[scenario.aeronefs]]`, `[[scenario.depots]]`) ;
+//! sait poser (`[[scenario.groupes]]`, `[[scenario.aeronefs]]`, `[[scenario.constructions]]`,
+//! `[[scenario.depots]]`) ;
 //! tout le reste (graine, zombies, zones, stocks des lieux, commentaires) passe tel quel.
 //!
 //! Analogie : un `kubectl edit` qui ne réécrit que les champs qu'il change. Les types
@@ -17,13 +18,20 @@ pub enum Genre {
     Groupe,
     /// Aéronef posé.
     Aeronef,
-    /// Dépôt de ressources.
+    /// Dépôt de ressources, sans modèle.
     Depot,
+    /// Construction déjà bâtie au départ (G-06).
+    Construction,
 }
 
 impl Genre {
     /// Tous, dans l'ordre des listes.
-    pub const TOUS: [Genre; 3] = [Genre::Groupe, Genre::Aeronef, Genre::Depot];
+    pub const TOUS: [Genre; 4] = [Genre::Groupe, Genre::Aeronef, Genre::Construction, Genre::Depot];
+
+    /// Le genre a un cap (degrés, 0 = nord, sens horaire).
+    pub fn a_un_cap(self) -> bool {
+        self != Genre::Depot
+    }
 
     /// Clé du tableau dans `[scenario]`.
     pub fn cle(self) -> &'static str {
@@ -31,6 +39,7 @@ impl Genre {
             Genre::Groupe => "groupes",
             Genre::Aeronef => "aeronefs",
             Genre::Depot => "depots",
+            Genre::Construction => "constructions",
         }
     }
 
@@ -40,6 +49,7 @@ impl Genre {
             Genre::Groupe => "Groupes",
             Genre::Aeronef => "Aéronefs",
             Genre::Depot => "Dépôts",
+            Genre::Construction => "Constructions",
         }
     }
 }
@@ -82,6 +92,12 @@ pub enum Detail {
         /// Stock par ressource (identifiant d'un objet `ressource`), dans l'ordre du fichier.
         stocks: Vec<(String, f64)>,
     },
+    Construction {
+        /// Type (identifiant d'un objet `construction`).
+        genre: String,
+        /// Niveau : 0 au sol, 1 sur un élément du même type, au même centre et au même cap.
+        niveau: u8,
+    },
 }
 
 impl Detail {
@@ -91,6 +107,7 @@ impl Detail {
             Detail::Groupe { .. } => Genre::Groupe,
             Detail::Aeronef { .. } => Genre::Aeronef,
             Detail::Depot { .. } => Genre::Depot,
+            Detail::Construction { .. } => Genre::Construction,
         }
     }
 }
@@ -100,6 +117,8 @@ impl Detail {
 pub struct Objet {
     pub id: Id,
     pub lieu: Lieu,
+    /// Cap (degrés, 0 = nord, sens horaire) ; 0 sans `cap` dans le fichier (et pour un dépôt).
+    pub cap: f64,
     pub detail: Detail,
 }
 
@@ -150,7 +169,7 @@ impl Document {
         self.doc.to_string()
     }
 
-    /// Objets posés, groupes, puis aéronefs, puis dépôts, chacun dans l'ordre du fichier.
+    /// Objets posés, groupes, puis aéronefs, constructions, dépôts, chacun dans l'ordre du fichier.
     pub fn objets(&self) -> &[Objet] {
         &self.objets
     }
@@ -200,6 +219,18 @@ impl Document {
     /// Déplace un objet.
     pub fn deplacer(&mut self, id: Id, lieu: Lieu) -> Result<(), String> {
         ecrire_lieu(self.table_mut(id)?, lieu);
+        self.relire()
+    }
+
+    /// Tourne un objet (degrés, 0 = nord, sens horaire), ramené dans [0, 360[ ; un cap nul
+    /// n'est pas écrit (c'est celui par défaut).
+    pub fn tourner(&mut self, id: Id, cap: f64) -> Result<(), String> {
+        if !id.genre.a_un_cap() {
+            return Err("un dépôt n'a pas de cap".to_owned());
+        }
+        let cap = (cap.rem_euclid(360.0) * 1e6).round() / 1e6;
+        let cap = if cap >= 360.0 { 0.0 } else { cap };
+        ecrire_optionnel(self.table_mut(id)?, "cap", (cap != 0.0).then_some(cap));
         self.relire()
     }
 
@@ -262,7 +293,11 @@ impl Document {
                 let ou = format!("[[scenario.{}]] n° {}", genre.cle(), rang + 1);
                 let lieu = lire_lieu(t).map_err(|e| format!("{ou} : {e}"))?;
                 let detail = lire_detail(genre, t).map_err(|e| format!("{ou} : {e}"))?;
-                objets.push(Objet { id: Id { genre, rang }, lieu, detail });
+                let cap = match t.get("cap") {
+                    None => 0.0,
+                    Some(c) => nombre(Some(c)).filter(|c| c.is_finite()).ok_or(format!("{ou} : cap illisible"))?,
+                };
+                objets.push(Objet { id: Id { genre, rang }, lieu, cap, detail });
             }
         }
         let rectangles = |cle: &str| -> Result<Vec<Rectangle>, String> {
@@ -319,6 +354,16 @@ fn lire_detail(genre: Genre, t: &Table) -> Result<Detail, String> {
             }
             Detail::Depot { rayon, stocks }
         }
+        Genre::Construction => Detail::Construction {
+            genre: t.get("type").and_then(Item::as_str).ok_or("type manquant")?.to_owned(),
+            niveau: match t.get("niveau") {
+                None => 0,
+                Some(n) => n
+                    .as_integer()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or("niveau illisible (un entier de 0 à 255 attendu)")?,
+            },
+        },
     })
 }
 
@@ -386,6 +431,17 @@ fn ecrire_detail(t: &mut Table, detail: &Detail) {
                 remplacer(t, "type", Value::from(genre.as_str()));
             }
             ecrire_optionnel(t, "carburant", *carburant);
+        }
+        Detail::Construction { genre, niveau } => {
+            if t.get("type").and_then(Item::as_str) != Some(genre.as_str()) {
+                remplacer(t, "type", Value::from(genre.as_str()));
+            }
+            match niveau {
+                0 => {
+                    t.remove("niveau");
+                }
+                n => remplacer(t, "niveau", Value::from(i64::from(*n))),
+            }
         }
         Detail::Depot { rayon, stocks } => {
             remplacer(t, "rayon", Value::from(*rayon));
@@ -602,6 +658,39 @@ stocks = { "f-34" = 20000.0 }
                 .is_err()
         );
         assert!(Document::lire("[scenario\n").is_err());
+    }
+
+    #[test]
+    fn constructions_et_caps() {
+        let mut d = doc();
+        let g = Id { genre: Genre::Groupe, rang: 0 };
+        // Un cap écrit, puis ramené à 0 : la clé disparaît (c'est le défaut).
+        d.tourner(g, 450.0).unwrap();
+        assert_eq!(d.objet(g).unwrap().cap, 90.0);
+        assert!(d.texte().contains("membres = [\"chef-de-groupe\", \"fusilier\"]\ncap = 90.0\n"), "{}", d.texte());
+        d.tourner(g, 360.0).unwrap();
+        assert_eq!(d.objet(g).unwrap().cap, 0.0);
+        assert!(!d.texte().contains("cap ="));
+        assert!(d.tourner(Id { genre: Genre::Depot, rang: 0 }, 10.0).is_err());
+        // Deux HESCO empilés, au cap 45 : relus tels quels.
+        let lieu = Lieu { zone: 0, x: 104_860.0, y: 6_848_510.0 };
+        let bas = d.ajouter(lieu, &Detail::Construction { genre: "hesco".into(), niveau: 0 }).unwrap();
+        d.tourner(bas, 45.0).unwrap();
+        let haut = d.ajouter(lieu, &Detail::Construction { genre: "hesco".into(), niveau: 1 }).unwrap();
+        d.tourner(haut, 45.0).unwrap();
+        let t = d.texte();
+        assert!(t.contains("[[scenario.constructions]]\nzone = \"LAMB93\"\nx = 104860.0\ny = 6848510.0\ntype = \"hesco\"\ncap = 45.0\n"), "{t}");
+        assert!(t.contains("type = \"hesco\"\nniveau = 1\ncap = 45.0\n"), "{t}");
+        let relu = Document::lire(&t).unwrap();
+        let c: Vec<&Objet> = relu.objets().iter().filter(|o| o.id.genre == Genre::Construction).collect();
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[1].cap, &c[1].detail), (45.0, &Detail::Construction { genre: "hesco".into(), niveau: 1 }));
+        assert!(
+            Document::lire(
+                "[scenario]\n[[scenario.constructions]]\nzone = \"LAMB93\"\nx = 1\ny = 2\ntype = \"hesco\"\nniveau = -1"
+            )
+            .is_err()
+        );
     }
 
     #[test]
