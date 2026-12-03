@@ -45,6 +45,7 @@ Sans réglage, la palette est celle de la partie officielle. Pour un mod qui ajo
 | Glisser ailleurs, molette, bouton du milieu, ZQSD | la caméra |
 | Suppr, Ctrl+D | supprimer, dupliquer |
 | Ctrl+Z, Ctrl+Maj+Z, Ctrl+S | annuler, rétablir, enregistrer |
+| Curseur « Heure » de la barre du haut | éclairer la scène à l'heure voulue (heure légale du territoire ; l'éclairage seulement) ; « Heure du serveur » reprend l'heure de la partie |
 
 ## Structure
 

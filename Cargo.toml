@@ -1,6 +1,6 @@
 [package]
 name = "beta1-editor"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
@@ -12,9 +12,9 @@ publish = false
 # beta1-common au même tag que celui du client (le fingerprint du protocole doit être
 # celui du serveur).
 [dependencies]
-# Client 0.13.0 (bibliothèque, module hote) : commit de main, par son SHA ; passer au tag
-# v0.13.0 quand une release du client le publiera.
-beta1-client = { version = "=0.13.0", git = "https://github.com/labatailledefrance/beta1-client", rev = "33fb6e537b274e1daaea00d32cb5b402911329ba" }
+# Client 0.14.0 (bibliothèque, module hote) : commit de main, par son SHA ; passer au tag
+# v0.14.0 quand une release du client le publiera.
+beta1-client = { version = "=0.14.0", git = "https://github.com/labatailledefrance/beta1-client", rev = "73faaa91d3ed966d23a2d16b0edea5539cbe8af8" }
 beta1-common = { version = "=0.39.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.39.0" }
 # Mêmes fonctions que le client, qui fait le rendu.
 bevy = { version = "=0.20.1", default-features = false, features = [
