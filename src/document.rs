@@ -151,8 +151,9 @@ zones_peuplees = ["LAMB93"]
 tiles_actives = []
 "#;
 
-/// Arrondi des coordonnées écrites (m) : au décimètre.
-const ARRONDI: f64 = 10.0;
+/// Arrondi des coordonnées écrites (m) : au centimètre. Au décimètre, deux éléments accrochés
+/// en diagonale pouvaient se recouvrir de plus que la tolérance du serveur.
+const ARRONDI: f64 = 100.0;
 
 impl Document {
     /// Lit le texte d'un fichier de scénario ; refuse ce que l'éditeur ne saurait réécrire
@@ -219,6 +220,15 @@ impl Document {
     /// Déplace un objet.
     pub fn deplacer(&mut self, id: Id, lieu: Lieu) -> Result<(), String> {
         ecrire_lieu(self.table_mut(id)?, lieu);
+        self.relire()
+    }
+
+    /// Déplace plusieurs objets d'un coup (glisser une sélection) : le document n'est relu
+    /// qu'une fois.
+    pub fn deplacer_plusieurs(&mut self, lieux: &[(Id, Lieu)]) -> Result<(), String> {
+        for (id, lieu) in lieux {
+            ecrire_lieu(self.table_mut(*id)?, *lieu);
+        }
         self.relire()
     }
 
@@ -474,13 +484,16 @@ pub fn lieu_de(p: beta1_common::geo::Pos) -> Lieu {
     }
 }
 
-/// Position du jeu de coordonnées projetées, comme le serveur la calcule (catalogue du scénario).
+/// Position du jeu de coordonnées projetées, comme le serveur la calcule : le scénario
+/// passe par le catalogue encodé, qui garde la position locale au 1/64 m (`codec`).
 pub fn pos_de(l: Lieu) -> Option<beta1_common::geo::Pos> {
     use beta1_common::geo::{Pos, TileId};
     let (ix, iy) = ((l.x / 1000.0).floor(), (l.y / 1000.0).floor());
     let local = [(l.x - ix * 1000.0 - 500.0) as f32, (l.y - iy * 1000.0 - 500.0) as f32];
     let tile = TileId::from_zone(l.zone, ix as i32, iy as i32)?;
-    Some(Pos { tile, local }.normalized())
+    let p = Pos { tile, local }.normalized();
+    let quantifie = |v: f32| (v * 64.0).round().clamp(-32_000.0, 31_999.0) / 64.0;
+    Some(Pos { tile: p.tile, local: p.local.map(quantifie) })
 }
 
 #[cfg(test)]
@@ -565,12 +578,12 @@ stocks = { "f-34" = 20000.0 }
     fn deplacer_garde_les_commentaires() {
         let mut d = doc();
         let id = Id { genre: Genre::Aeronef, rang: 0 };
-        d.deplacer(id, Lieu { zone: 0, x: 104812.345, y: 6848499.96 }).unwrap();
+        d.deplacer(id, Lieu { zone: 0, x: 104812.344, y: 6848499.996 }).unwrap();
         let t = d.texte();
-        assert!(t.contains("x = 104812.3 # au bout de la piste\ny = 6848500.0\n"), "{t}");
+        assert!(t.contains("x = 104812.34 # au bout de la piste\ny = 6848500.0\n"), "{t}");
         assert!(t.contains("# Hélicoptère.\n[[scenario.aeronefs]]"));
         // Le reste n'a pas bougé.
-        assert_eq!(t.replace("104812.3", "104850.0"), SCENARIO);
+        assert_eq!(t.replace("104812.34", "104850.0"), SCENARIO);
     }
 
     #[test]
@@ -711,5 +724,20 @@ stocks = { "f-34" = 20000.0 }
         assert_eq!(p.local, [-50.0, -500.0]);
         assert_eq!(lieu_de(p), l);
         assert!(pos_de(Lieu { zone: 9, x: 0.0, y: 0.0 }).is_none());
+    }
+
+    #[test]
+    fn position_comme_le_serveur() {
+        // Le serveur lit le scénario du catalogue encodé : position locale au 1/64 m.
+        let p = pos_de(Lieu { zone: 0, x: 105_008.9, y: 6_848_456.6 }).unwrap();
+        assert_eq!(p.local, [-491.093_75, -43.406_25]);
+        // Écrit au centimètre.
+        let mut d = doc();
+        let id = d.objets()[0].id;
+        d.deplacer(id, Lieu { zone: 0, x: 102_450.834_4, y: 6_848_000.005_1 }).unwrap();
+        assert!(d.texte().contains("x = 102450.83"), "{}", d.texte());
+        assert!(d.texte().contains("y = 6848000.01"), "{}", d.texte());
+        d.deplacer_plusieurs(&[(id, Lieu { zone: 0, x: 102_451.0, y: 6_848_001.0 })]).unwrap();
+        assert_eq!((d.objet(id).unwrap().lieu.x, d.objet(id).unwrap().lieu.y), (102_451.0, 6_848_001.0));
     }
 }

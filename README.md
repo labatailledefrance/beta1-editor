@@ -39,11 +39,14 @@ Sans réglage, la palette est celle de la partie officielle. Pour un mod qui ajo
 | Geste | Effet |
 |---|---|
 | Clic sur un type de la palette, puis sur le sol | le poser (Échap ou clic droit pour arrêter) |
-| Clic sur un objet / glisser un objet | le choisir / le déplacer |
-| R, Maj+R | tourner l'objet choisi, ou celui qu'on pose, d'un seizième de tour |
+| Glisser en posant une construction | poser à la chaîne : bout à bout le long de l'élément, ou flanc contre flanc en travers (les éléments refusés, en vermillon, ne sont pas posés) |
+| Clic sur un objet / glisser un objet | le choisir / déplacer la sélection |
+| Maj+clic, Maj+glisser, Ctrl+A | ajouter ou retirer un objet de la sélection, choisir ceux d'un rectangle, tout choisir |
+| R, Maj+R | tourner l'objet choisi (plusieurs : le bloc, autour de son centre), ou celui qu'on pose, d'un seizième de tour |
 | Alt en posant une construction | la poser sans l'accrocher à ses voisines |
 | Glisser ailleurs, molette, bouton du milieu, ZQSD | la caméra |
-| Suppr, Ctrl+D | supprimer, dupliquer |
+| Suppr, Ctrl+D | supprimer, dupliquer la sélection |
+| Ctrl+C, Ctrl+X, Ctrl+V | copier, couper la sélection ; la coller sous le curseur, disposition gardée |
 | Ctrl+Z, Ctrl+Maj+Z, Ctrl+S | annuler, rétablir, enregistrer |
 | Curseur « Heure » de la barre du haut | éclairer la scène à l'heure voulue (heure légale du territoire ; l'éclairage seulement) ; « Heure du serveur » reprend l'heure de la partie |
 
