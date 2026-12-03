@@ -8,6 +8,13 @@ on:
 permissions: {}
 
 jobs:
+  rust:
+    uses: labatailledefrance/.github/.github/workflows/rust.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
+    with:
+      # En-têtes d'ALSA : l'audio de Bevy (cpal), tiré par le client, les lie à la compilation.
+      paquets: libasound2-dev
+    permissions:
+      contents: read
   securite:
     uses: labatailledefrance/.github/.github/workflows/securite.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
     permissions:
@@ -15,8 +22,6 @@ jobs:
   codeql:
     if: github.event.repository.visibility == 'public'
     uses: labatailledefrance/.github/.github/workflows/codeql.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
-    with:
-      languages: '["actions"]'
     permissions:
       contents: read
       actions: read
