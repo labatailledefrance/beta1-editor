@@ -29,6 +29,7 @@ use beta1_common::catalogue::{Catalogue, Categorie, cap_scenario, degres_scenari
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::NORD;
 use beta1_common::geo::{Pos, ZONES};
+use beta1_common::piste;
 use beta1_common::protocol::{BATIE, PhaseVol};
 
 use crate::document::{Detail, Document, Genre, Id, Lieu, Objet, Rectangle, lieu_de, pos_de};
@@ -289,7 +290,7 @@ impl Edition {
                 self.conflit = None;
                 self.message = Some(match refusees {
                     0 => (format!("Enregistré : {}", self.chemin.display()), false),
-                    n => (format!("Enregistré, mais le serveur refusera {n} construction(s) en vermillon"), true),
+                    n => (format!("Enregistré, mais le serveur refusera {n} objet(s) en vermillon"), true),
                 });
             }
             Err(e) => self.message = Some((format!("Écriture impossible : {e}"), true)),
@@ -447,8 +448,50 @@ struct Jugement {
 
 fn juger(ed: Res<Edition>, types: Res<Types>, state: Res<StateRes>, terrain: Res<Terrain>, mut j: ResMut<Jugement>) {
     let vues = vues_constructions(&ed.doc, &types);
-    j.refusees = state.0.catalogue.as_ref().map(|c| refus(c, &vues, &terrain)).unwrap_or_default();
+    j.refusees = state
+        .0
+        .catalogue
+        .as_ref()
+        .map(|c| {
+            let mut r = refus(c, &vues, &terrain);
+            let avions = avions_sans_emplacement(c, &ed.doc, &vues, &r);
+            r.extend(avions);
+            r
+        })
+        .unwrap_or_default();
     j.vues = vues;
+}
+
+/// Avions du document qui n'auraient pas d'emplacement (comme le serveur les pose au
+/// démarrage) : dans l'ordre du fichier, chacun prend l'emplacement libre le plus proche, à
+/// moins de sa portée ; un emplacement refusé ne compte pas.
+fn avions_sans_emplacement(
+    c: &Catalogue,
+    doc: &Document,
+    vues: &[(Id, VueConstruction)],
+    refusees: &BTreeMap<Id, &'static str>,
+) -> Vec<(Id, &'static str)> {
+    let emplacements: Vec<(Pos, f32)> = vues
+        .iter()
+        .filter(|(id, v)| v.niveau == 0 && !refusees.contains_key(id))
+        .filter_map(|(_, v)| Some((v.pos, c.constructions().get(usize::from(v.genre))?.emplacement?.portee)))
+        .collect();
+    let avions: Vec<(Id, Pos)> = doc
+        .objets()
+        .iter()
+        .filter_map(|o| {
+            let Detail::Aeronef { genre, .. } = &o.detail else { return None };
+            c.aeronefs().iter().find(|a| a.id == *genre)?.voilure_fixe.as_ref()?;
+            Some((o.id, pos_de(o.lieu)?))
+        })
+        .collect();
+    let positions: Vec<Pos> = avions.iter().map(|(_, p)| *p).collect();
+    piste::affecter(&positions, &emplacements)
+        .into_iter()
+        .zip(&avions)
+        .filter(|(k, _)| k.is_none())
+        .map(|(_, (id, _))| (*id, "Aucun emplacement d'avion libre à portée"))
+        .collect()
 }
 
 /// Pourquoi le serveur refuserait chaque construction du document au démarrage (comme
@@ -491,7 +534,17 @@ fn refus(catalogue: &Catalogue, vues: &[(Id, VueConstruction)], terrain: &Terrai
         let prise = emprise(v).is_some_and(|e| {
             autres.iter().filter(|w| w.niveau == v.niveau).any(|w| emprise(w).is_some_and(|o| o.recouvre(&e)))
         });
-        if let Some(x) = raison.or(prise.then_some("Emprise prise par une autre construction")) {
+        // Emplacement d'avion : une piste en dur à portée (tiles pas chargées : on ne sait pas).
+        let sans_piste =
+            catalogue.constructions().get(usize::from(v.genre)).and_then(|t| t.emplacement).is_some_and(|e| {
+                terrain
+                    .pistes_autour(v.pos)
+                    .is_some_and(|p| piste::rattacher(p.iter().map(|(r, x)| (*r, x)), v.pos, e.portee).is_none())
+            });
+        let raison = raison
+            .or(prise.then_some("Emprise prise par une autre construction"))
+            .or(sans_piste.then_some("Aucune piste en dur à portée"));
+        if let Some(x) = raison {
             r.insert(*id, x);
         }
     }
@@ -618,6 +671,13 @@ fn souris(
                 let mut x = placer(c, t.indice, p, ed.cap_pose, libre, &voisins, &[], |q| terrain.altitude(q))?;
                 if x.refus.is_none() && terrain_refuse(c, &x, &voisins, |t, k| terrain.constructible(t, k)) {
                     x.refus = Some("Sur l'eau, un bâtiment ou hors de la zone");
+                }
+                if x.refus.is_none()
+                    && let Some(e) = c.constructions().get(usize::from(x.genre)).and_then(|t| t.emplacement)
+                    && let Some(pistes) = terrain.pistes_autour(x.pos)
+                    && piste::rattacher(pistes.iter().map(|(r, q)| (*r, q)), x.pos, e.portee).is_none()
+                {
+                    x.refus = Some("Aucune piste en dur à portée");
                 }
                 Some(x)
             })
