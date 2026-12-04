@@ -4,27 +4,32 @@
 
 ## Installer
 
-Chaque version est publiée en release GitHub, signée (cosign) et attestée (provenance SLSA). Vérifier, puis lancer :
+Chaque version est publiée en release GitHub, une archive par système, signée (cosign) et attestée (provenance SLSA) :
+
+| Système | Archive |
+|---|---|
+| Linux x86_64 (pilote Vulkan, Wayland ou X11, ALSA) | `labatailledefrance-editeur-<version>-linux-x86_64.tar.gz` |
+| Windows 10 ou 11, x86_64 | `labatailledefrance-editeur-<version>-windows-x86_64.zip` |
+| macOS 11 ou plus récent, Apple Silicon | `labatailledefrance-editeur-<version>-macos-aarch64.zip` |
+
+Télécharger l'archive et sa signature (même nom, suivi de `.sigstore.json`), puis vérifier ; les commandes sont les mêmes sur les trois systèmes :
 
 ```
-cosign verify-blob labatailledefrance-editeur-<version>-linux-x86_64.tar.gz \
-  --bundle labatailledefrance-editeur-<version>-linux-x86_64.tar.gz.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/labatailledefrance/\.github/\.github/workflows/binaire\.yml@.+$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify labatailledefrance-editeur-<version>-linux-x86_64.tar.gz --owner labatailledefrance
-tar xzf labatailledefrance-editeur-<version>-linux-x86_64.tar.gz
-./labatailledefrance-editeur/labatailledefrance-editeur mon-scenario.toml
+cosign verify-blob <archive> --bundle <archive>.sigstore.json --certificate-identity-regexp '^https://github\.com/labatailledefrance/\.github/\.github/workflows/binaire\.yml@.+$' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify <archive> --owner labatailledefrance
 ```
 
-Il faut un pilote Vulkan, une session Wayland ou X11 et ALSA (`libasound.so.2`). L'éditeur doit être de la même version que le serveur auquel il se connecte.
+Puis décompresser et lancer : sous Linux, `./labatailledefrance-editeur/labatailledefrance-editeur` ; sous Windows, `labatailledefrance-editeur\labatailledefrance-editeur.exe` ; sous macOS, l'application « Éditeur de La Bataille de France ». Les binaires n'ont pas de signature reconnue par Windows ni par macOS : au premier lancement, cliquer sur « Informations complémentaires » puis « Exécuter quand même » (SmartScreen) ; sous macOS, sur « Ouvrir quand même » dans Réglages Système, Confidentialité et sécurité.
+
+L'éditeur doit être de la même version que le serveur auquel il se connecte.
 
 ## Utilisation
 
 ```
-labatailledefrance-editeur <scenario.toml>
+labatailledefrance-editeur [scenario.toml]
 ```
 
-Un fichier qui n'existe pas encore part d'un scénario vide, écrit au premier enregistrement. Le fichier est réécrit sans perte : commentaires, ordre et mise en forme sont gardés.
+Un fichier qui n'existe pas encore part d'un scénario vide, écrit au premier enregistrement. Sans argument (lancé depuis le Finder, l'Explorateur ou le menu du bureau), l'éditeur demande un scénario à ouvrir ; Annuler propose d'en commencer un nouveau. Le fichier est réécrit sans perte : commentaires, ordre et mise en forme sont gardés.
 
 Une construction s'accroche à ses voisines comme au jeu (bout à bout, flanc contre flanc, ou dessus si elle s'empile). Elle passe en vermillon quand le serveur la refuserait au démarrage : sur l'eau ou un bâtiment, sans l'élément du dessous, ou sur une autre construction.
 
@@ -44,7 +49,7 @@ Sans réglage, la palette est celle de la partie officielle. Pour un mod qui ajo
 | Maj+clic, Maj+glisser, Ctrl+A | ajouter ou retirer un objet de la sélection, choisir ceux d'un rectangle, tout choisir |
 | R, Maj+R | tourner l'objet choisi (plusieurs : le bloc, autour de son centre), ou celui qu'on pose, d'un seizième de tour |
 | Alt en posant une construction | la poser sans l'accrocher à ses voisines |
-| Glisser ailleurs, molette, bouton du milieu, ZQSD | la caméra |
+| Glisser ailleurs, molette ou pavé tactile, bouton du milieu ou Alt + glisser ailleurs (Option sur Mac), ZQSD | la caméra (déplacer, zoomer, tourner) |
 | Suppr, Ctrl+D | supprimer, dupliquer la sélection |
 | Ctrl+C, Ctrl+X, Ctrl+V | copier, couper la sélection ; la coller sous le curseur, disposition gardée |
 | Ctrl+Z, Ctrl+Maj+Z, Ctrl+S | annuler, rétablir, enregistrer |
@@ -54,7 +59,7 @@ Sans réglage, la palette est celle de la partie officielle. Pour un mod qui ajo
 
 ```
 src/
-  main.rs         ligne de commande, ouverture du fichier
+  main.rs         ligne de commande ou sélecteur de fichier, ouverture du fichier
   app.rs          plugin Bevy : interface (egui), souris, dessin, enregistrement
   document.rs     fichier du scénario, lu et réécrit sans perte (toml_edit)
   historique.rs   annuler, rétablir
@@ -67,6 +72,6 @@ src/
 cargo build --release
 ```
 
-La chaîne Rust est fixée par `rust-toolchain.toml` ; il faut les en-têtes d'ALSA (`libasound2-dev`). Le client est épinglé par le tag de sa release, `beta1-common` sur le même tag que lui ; Bevy vient du même fork que pour le client (`[patch.crates-io]`).
+La chaîne Rust est fixée par `rust-toolchain.toml` ; sous Linux, il faut les en-têtes d'ALSA (`libasound2-dev`) ; sous Windows, les outils de compilation C++ de Visual Studio ; sous macOS, les outils en ligne de commande de Xcode. Le client est épinglé par le tag de sa release, `beta1-common` sur le même tag que lui ; Bevy vient du même fork que pour le client (`[patch.crates-io]`).
 
 Contribution : [CONTRIBUTING.md](https://github.com/labatailledefrance/.github/blob/main/CONTRIBUTING.md). Licence : AGPL-3.0-or-later ; les polices intégrées d'egui gardent les leurs (OFL-1.1, Ubuntu Font Licence, MIT).
