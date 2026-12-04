@@ -1,6 +1,6 @@
 [package]
 name = "beta1-editor"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
@@ -12,9 +12,8 @@ publish = false
 # beta1-common au même tag que celui du client (le fingerprint du protocole doit être
 # celui du serveur).
 [dependencies]
-# Client 0.14.0 (bibliothèque, module hote) : commit de main, par son SHA ; passer au tag
-# v0.14.0 quand une release du client le publiera.
-beta1-client = { version = "=0.14.1", git = "https://github.com/labatailledefrance/beta1-client", rev = "014aaf71e7b97eed5f4f3050ea450efa4c329b48" }
+# Client (bibliothèque, module hote), au tag de sa release.
+beta1-client = { version = "=0.14.2", git = "https://github.com/labatailledefrance/beta1-client", tag = "v0.14.2" }
 beta1-common = { version = "=0.39.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.39.0" }
 # Mêmes fonctions que le client, qui fait le rendu.
 bevy = { version = "=0.20.1", default-features = false, features = [
@@ -26,6 +25,75 @@ bevy = { version = "=0.20.1", default-features = false, features = [
 bevy_egui = { version = "=0.43.1", default-features = false, features = ["render", "default_fonts", "manage_clipboard"] }
 # Lecture et réécriture du TOML en gardant les commentaires, l'ordre et la mise en forme.
 toml_edit = "=0.25.21"
+
+# Bevy pris dans le fork de l'organisation, au même commit que le client : le correctif
+# d'envoi des sommets au GPU (`Mesh::write_packed_vertex_buffer_data`) posé sur la v0.20.1.
+# Le [patch] d'une dépendance ne s'applique pas : l'éditeur le reprend. Toutes les crates du
+# workspace de Bevy viennent du même commit, sinon elles seraient en double (crates.io et git) ;
+# bevy_egui suit. À retirer quand une version publiée de Bevy aura la correction.
+[patch.crates-io]
+bevy = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_a11y = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_android = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_animation = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_animation_macros = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_anti_alias = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_app = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_asset = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_asset_macros = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_audio = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_camera = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_clipboard = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_color = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_core_pipeline = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_curve = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_derive = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_diagnostic = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_ecs = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_ecs_macro_logic = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_ecs_macros = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_encase_derive = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_extract = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_extract_macros = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_gizmos = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_gizmos_macros = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_gizmos_render = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_gltf = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_image = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_input = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_input_focus = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_internal = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_light = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_log = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_macro_utils = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_material = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_material_macros = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_math = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_mesh = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_pbr = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_platform = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_post_process = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_ptr = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_reflect = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_reflect_derive = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_render = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_render_macros = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_shader = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_shape = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_sprite = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_sprite_render = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_state = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_state_macros = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_tasks = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_text = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_time = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_transform = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_ui = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_ui_render = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_utils = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_window = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_winit = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
+bevy_world_serialization = { git = "https://github.com/labatailledefrance/bevy", rev = "774dc58e90b997b4cb9a5d9a15c83526b197d847" }
 
 [[bin]]
 name = "labatailledefrance-editeur"

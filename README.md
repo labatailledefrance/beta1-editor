@@ -67,6 +67,6 @@ src/
 cargo build --release
 ```
 
-La chaîne Rust est fixée par `rust-toolchain.toml` ; il faut les en-têtes d'ALSA (`libasound2-dev`). Le client est épinglé par commit, `beta1-common` sur le même tag que lui.
+La chaîne Rust est fixée par `rust-toolchain.toml` ; il faut les en-têtes d'ALSA (`libasound2-dev`). Le client est épinglé par le tag de sa release, `beta1-common` sur le même tag que lui ; Bevy vient du même fork que pour le client (`[patch.crates-io]`).
 
 Contribution : [CONTRIBUTING.md](https://github.com/labatailledefrance/.github/blob/main/CONTRIBUTING.md). Licence : AGPL-3.0-or-later ; les polices intégrées d'egui gardent les leurs (OFL-1.1, Ubuntu Font Licence, MIT).
