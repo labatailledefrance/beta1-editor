@@ -25,7 +25,7 @@ use beta1_client::hote::{
 use beta1_client::selection::Textes;
 use beta1_client::state::ConnectionStatus;
 use beta1_common::affichage::GenreModele;
-use beta1_common::catalogue::{Catalogue, Categorie, cap_scenario, degres_scenario};
+use beta1_common::catalogue::{Catalogue, Categorie, Gabarit, cap_scenario, degres_scenario};
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::NORD;
 use beta1_common::geo::{Pos, ZONES};
@@ -471,26 +471,29 @@ fn avions_sans_emplacement(
     vues: &[(Id, VueConstruction)],
     refusees: &BTreeMap<Id, &'static str>,
 ) -> Vec<(Id, &'static str)> {
-    let emplacements: Vec<(Pos, f32)> = vues
+    let emplacements: Vec<(Pos, f32, Gabarit)> = vues
         .iter()
         .filter(|(id, v)| v.niveau == 0 && !refusees.contains_key(id))
-        .filter_map(|(_, v)| Some((v.pos, c.constructions().get(usize::from(v.genre))?.emplacement?.portee)))
+        .filter_map(|(_, v)| {
+            let e = c.constructions().get(usize::from(v.genre))?.emplacement?;
+            Some((v.pos, e.portee, e.gabarit))
+        })
         .collect();
-    let avions: Vec<(Id, Pos)> = doc
+    let avions: Vec<(Id, (Pos, Gabarit))> = doc
         .objets()
         .iter()
         .filter_map(|o| {
             let Detail::Aeronef { genre, .. } = &o.detail else { return None };
-            c.aeronefs().iter().find(|a| a.id == *genre)?.voilure_fixe.as_ref()?;
-            Some((o.id, pos_de(o.lieu)?))
+            let f = c.aeronefs().iter().find(|a| a.id == *genre)?.voilure_fixe.as_ref()?;
+            Some((o.id, (pos_de(o.lieu)?, f.gabarit)))
         })
         .collect();
-    let positions: Vec<Pos> = avions.iter().map(|(_, p)| *p).collect();
+    let positions: Vec<(Pos, Gabarit)> = avions.iter().map(|(_, p)| *p).collect();
     piste::affecter(&positions, &emplacements)
         .into_iter()
         .zip(&avions)
         .filter(|(k, _)| k.is_none())
-        .map(|(_, (id, _))| (*id, "Aucun emplacement d'avion libre à portée"))
+        .map(|(_, (id, _))| (*id, "Aucun emplacement d'avion libre à portée et à son gabarit"))
         .collect()
 }
 

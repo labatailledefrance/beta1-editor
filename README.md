@@ -31,7 +31,7 @@ labatailledefrance-editeur [scenario.toml]
 
 Un fichier qui n'existe pas encore part d'un scénario vide, écrit au premier enregistrement. Sans argument (lancé depuis le Finder, l'Explorateur ou le menu du bureau), l'éditeur demande un scénario à ouvrir ; Annuler propose d'en commencer un nouveau. Le fichier est réécrit sans perte : commentaires, ordre et mise en forme sont gardés.
 
-Une construction s'accroche à ses voisines comme au jeu (bout à bout, flanc contre flanc, ou dessus si elle s'empile). Elle passe en vermillon quand le serveur la refuserait au démarrage : sur l'eau ou un bâtiment, sans l'élément du dessous, sur une autre construction, ou, pour un emplacement d'avion, sans piste en dur à portée. Un avion passe en vermillon quand aucun emplacement d'avion libre n'est à portée : le serveur le pose sur l'emplacement libre le plus proche.
+Une construction s'accroche à ses voisines comme au jeu (bout à bout, flanc contre flanc, ou dessus si elle s'empile). Elle passe en vermillon quand le serveur la refuserait au démarrage : sur l'eau ou un bâtiment, sans l'élément du dessous, sur une autre construction, ou, pour un emplacement d'avion, sans piste en dur à portée. Un avion passe en vermillon quand aucun emplacement d'avion libre de son gabarit n'est à portée (un chasseur prend aussi un emplacement gros porteur, pas l'inverse) : le serveur le pose sur l'emplacement libre de son gabarit le plus proche.
 
 | Variable | Rôle |
 |---|---|
