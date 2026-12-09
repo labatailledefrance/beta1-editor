@@ -439,8 +439,8 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beta1-client"
-version = "0.24.0"
-source = "git+https://github.com/labatailledefrance/beta1-client?tag=v0.24.0#df0a14c13130f31392a599adc0dbb8bab5d26b68"
+version = "0.25.0"
+source = "git+https://github.com/labatailledefrance/beta1-client?tag=v0.25.0#dbd1cffc088776aae38fcee2e40c86a2d2a7de43"
 dependencies = [
  "beta1-common",
  "bevy",
@@ -457,8 +457,8 @@ dependencies = [
 
 [[package]]
 name = "beta1-common"
-version = "0.47.0"
-source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.47.0#fe081c61846140bf8c439c4bcf25f25a5cdd120b"
+version = "0.48.0"
+source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.48.0#35786056cfa4978e911887f7a36f6f94d5d3d509"
 dependencies = [
  "blake3",
  "libm",
@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "beta1-editor"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "beta1-client",
  "beta1-common",
