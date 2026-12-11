@@ -1,8 +1,13 @@
 //! Le fichier du scénario : un document TOML lu et réécrit par `toml_edit`, qui garde les
 //! commentaires, l'ordre et la mise en forme. L'éditeur ne touche que les entrées qu'il
-//! sait poser (`[[scenario.groupes]]`, `[[scenario.aeronefs]]`, `[[scenario.constructions]]`,
-//! `[[scenario.depots]]`) ;
+//! sait poser (`[[scenario.groupes]]`, `[[scenario.aeronefs]]`, `[[scenario.navires]]`,
+//! `[[scenario.constructions]]`, `[[scenario.depots]]`) ;
 //! tout le reste (graine, zombies, zones, stocks des lieux, commentaires) passe tel quel.
+//!
+//! **À bord** : un groupe, ou une embarcation, peut être à bord d'un navire nommé (`a_bord`,
+//! le `nom` du navire) ; le serveur le pose alors à la position du navire. Le document
+//! garde ses coordonnées égales à celles du porteur ([`Document::deplacer`] et les autres
+//! modifications les alignent), et renomme ses passagers avec lui.
 //!
 //! Analogie : un `kubectl edit` qui ne réécrit que les champs qu'il change. Les types
 //! (identifiants d'unités, d'aéronefs, de ressources) ne sont pas vérifiés ici : c'est le
@@ -22,11 +27,13 @@ pub enum Genre {
     Depot,
     /// Construction déjà bâtie au départ (G-06).
     Construction,
+    /// Navire à flot, ou embarcation à bord d'un autre (G-01).
+    Navire,
 }
 
 impl Genre {
     /// Tous, dans l'ordre des listes.
-    pub const TOUS: [Genre; 4] = [Genre::Groupe, Genre::Aeronef, Genre::Construction, Genre::Depot];
+    pub const TOUS: [Genre; 5] = [Genre::Groupe, Genre::Aeronef, Genre::Navire, Genre::Construction, Genre::Depot];
 
     /// Le genre a un cap (degrés, 0 = nord, sens horaire).
     pub fn a_un_cap(self) -> bool {
@@ -40,6 +47,7 @@ impl Genre {
             Genre::Aeronef => "aeronefs",
             Genre::Depot => "depots",
             Genre::Construction => "constructions",
+            Genre::Navire => "navires",
         }
     }
 
@@ -50,6 +58,7 @@ impl Genre {
             Genre::Aeronef => "Aéronefs",
             Genre::Depot => "Dépôts",
             Genre::Construction => "Constructions",
+            Genre::Navire => "Navires",
         }
     }
 }
@@ -79,6 +88,8 @@ pub enum Detail {
         membres: Vec<String>,
         /// Rayon dégagé de zombies au départ (m) ; `None` : celui du serveur par défaut.
         rayon_degage: Option<f64>,
+        /// À bord de ce navire (son nom) au départ.
+        a_bord: Option<String>,
     },
     Aeronef {
         /// Type (identifiant d'un objet `aeronef`).
@@ -98,6 +109,14 @@ pub enum Detail {
         /// Niveau : 0 au sol, 1 sur un élément du même type, au même centre et au même cap.
         niveau: u8,
     },
+    Navire {
+        /// Type (identifiant d'un objet `navire`).
+        genre: String,
+        /// Nom dans le scénario, unique : les groupes et les embarcations à bord y renvoient.
+        nom: Option<String>,
+        /// À bord de ce navire (son nom), qui le précède : une embarcation sur son radier.
+        a_bord: Option<String>,
+    },
 }
 
 impl Detail {
@@ -108,6 +127,23 @@ impl Detail {
             Detail::Aeronef { .. } => Genre::Aeronef,
             Detail::Depot { .. } => Genre::Depot,
             Detail::Construction { .. } => Genre::Construction,
+            Detail::Navire { .. } => Genre::Navire,
+        }
+    }
+
+    /// Nom du navire à bord duquel il est.
+    pub fn a_bord(&self) -> Option<&str> {
+        match self {
+            Detail::Groupe { a_bord, .. } | Detail::Navire { a_bord, .. } => a_bord.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Nom d'un navire nommé.
+    pub fn nom_navire(&self) -> Option<&str> {
+        match self {
+            Detail::Navire { nom, .. } => nom.as_deref(),
+            _ => None,
         }
     }
 }
@@ -180,6 +216,20 @@ impl Document {
         self.objets.iter().find(|o| o.id == id)
     }
 
+    /// Le navire nommé à bord duquel est `o`, s'il existe (pour une embarcation : avant elle,
+    /// comme le serveur l'exige).
+    pub fn porteur(&self, o: &Objet) -> Option<&Objet> {
+        let nom = o.detail.a_bord()?;
+        self.objets
+            .iter()
+            .find(|n| n.detail.nom_navire() == Some(nom) && (o.id.genre != Genre::Navire || n.id.rang < o.id.rang))
+    }
+
+    /// Objets à bord du navire `id` (groupes et embarcations), dans l'ordre du document.
+    pub fn a_bord_de(&self, id: Id) -> Vec<&Objet> {
+        self.objets.iter().filter(|o| self.porteur(o).is_some_and(|n| n.id == id)).collect()
+    }
+
     /// Tiles actives au démarrage.
     pub fn tiles_actives(&self) -> &[Rectangle] {
         &self.actives
@@ -214,13 +264,15 @@ impl Document {
         a.push(t);
         let rang = a.len() - 1;
         self.relire()?;
+        self.aligner_a_bord()?;
         Ok(Id { genre, rang })
     }
 
     /// Déplace un objet.
     pub fn deplacer(&mut self, id: Id, lieu: Lieu) -> Result<(), String> {
         ecrire_lieu(self.table_mut(id)?, lieu);
-        self.relire()
+        self.relire()?;
+        self.aligner_a_bord()
     }
 
     /// Déplace plusieurs objets d'un coup (glisser une sélection) : le document n'est relu
@@ -229,7 +281,8 @@ impl Document {
         for (id, lieu) in lieux {
             ecrire_lieu(self.table_mut(*id)?, *lieu);
         }
-        self.relire()
+        self.relire()?;
+        self.aligner_a_bord()
     }
 
     /// Tourne un objet (degrés, 0 = nord, sens horaire), ramené dans [0, 360[ ; un cap nul
@@ -244,14 +297,46 @@ impl Document {
         self.relire()
     }
 
-    /// Change ce qui distingue un objet (membres, type, carburant, rayon, stocks) ; son
-    /// genre ne change pas.
+    /// Change ce qui distingue un objet (membres, type, carburant, rayon, stocks, nom, à
+    /// bord) ; son genre ne change pas. Un navire renommé emmène ses passagers : leur
+    /// `a_bord` prend le nouveau nom ; son nom vidé, ils débarquent (à flot ou à terre, là
+    /// où il est), plutôt que de renvoyer à un navire qui n'existe plus.
     pub fn modifier(&mut self, id: Id, detail: &Detail) -> Result<(), String> {
         if detail.genre() != id.genre {
             return Err("un objet ne change pas de genre".to_owned());
         }
+        let ancien = self.objet(id).and_then(|o| o.detail.nom_navire()).map(str::to_owned);
+        let passagers: Vec<Id> = self.a_bord_de(id).iter().map(|o| o.id).collect();
         ecrire_detail(self.table_mut(id)?, detail);
-        self.relire()
+        if let (Some(a), Some(n)) = (ancien, detail.nom_navire())
+            && a != n
+        {
+            for p in passagers {
+                ecrire_texte(self.table_mut(p)?, "a_bord", Some(n));
+            }
+        }
+        self.relire()?;
+        self.aligner_a_bord()
+    }
+
+    /// Met chaque objet à bord aux coordonnées de son porteur (en cascade : le navire, ses
+    /// embarcations, leurs groupes) ; seuls les objets qui en diffèrent sont réécrits.
+    fn aligner_a_bord(&mut self) -> Result<(), String> {
+        for _ in 0..4 {
+            let ecarts: Vec<(Id, Lieu)> = self
+                .objets
+                .iter()
+                .filter_map(|o| self.porteur(o).filter(|n| n.lieu != o.lieu).map(|n| (o.id, n.lieu)))
+                .collect();
+            if ecarts.is_empty() {
+                return Ok(());
+            }
+            for (id, lieu) in ecarts {
+                ecrire_lieu(self.table_mut(id)?, lieu);
+            }
+            self.relire()?;
+        }
+        Ok(())
     }
 
     /// Supprime un objet, avec le commentaire qui le précède. Les objets suivants du même
@@ -349,7 +434,7 @@ fn lire_detail(genre: Genre, t: &Table) -> Result<Detail, String> {
             let a = t.get("membres").and_then(Item::as_array).ok_or("membres manquants")?;
             let membres =
                 a.iter().map(|m| m.as_str().map(str::to_owned).ok_or("membre illisible")).collect::<Result<_, _>>()?;
-            Detail::Groupe { membres, rayon_degage: nombre(t.get("rayon_degage")) }
+            Detail::Groupe { membres, rayon_degage: nombre(t.get("rayon_degage")), a_bord: texte(t, "a_bord")? }
         }
         Genre::Aeronef => Detail::Aeronef {
             genre: t.get("type").and_then(Item::as_str).ok_or("type manquant")?.to_owned(),
@@ -374,7 +459,20 @@ fn lire_detail(genre: Genre, t: &Table) -> Result<Detail, String> {
                     .ok_or("niveau illisible (un entier de 0 à 255 attendu)")?,
             },
         },
+        Genre::Navire => Detail::Navire {
+            genre: t.get("type").and_then(Item::as_str).ok_or("type manquant")?.to_owned(),
+            nom: texte(t, "nom")?,
+            a_bord: texte(t, "a_bord")?,
+        },
     })
+}
+
+/// Texte facultatif d'une table.
+fn texte(t: &Table, cle: &str) -> Result<Option<String>, String> {
+    match t.get(cle) {
+        None => Ok(None),
+        Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or_else(|| format!("{cle} : un texte attendu")),
+    }
 }
 
 fn lire_rectangle(v: &Value) -> Result<Rectangle, String> {
@@ -428,13 +526,32 @@ fn ecrire_optionnel(t: &mut Table, cle: &str, v: Option<f64>) {
     }
 }
 
+/// Texte facultatif : écrit s'il change, retiré quand il est vide.
+fn ecrire_texte(t: &mut Table, cle: &str, v: Option<&str>) {
+    match v.filter(|v| !v.is_empty()) {
+        Some(v) if t.get(cle).and_then(Item::as_str) == Some(v) => {}
+        Some(v) => remplacer(t, cle, Value::from(v)),
+        None => {
+            t.remove(cle);
+        }
+    }
+}
+
 fn ecrire_detail(t: &mut Table, detail: &Detail) {
     match detail {
-        Detail::Groupe { membres, rayon_degage } => {
+        Detail::Groupe { membres, rayon_degage, a_bord } => {
             ecrire_optionnel(t, "rayon_degage", *rayon_degage);
             let mut a: Array = membres.iter().map(String::as_str).collect();
             a.fmt();
             remplacer(t, "membres", Value::Array(a));
+            ecrire_texte(t, "a_bord", a_bord.as_deref());
+        }
+        Detail::Navire { genre, nom, a_bord } => {
+            if t.get("type").and_then(Item::as_str) != Some(genre.as_str()) {
+                remplacer(t, "type", Value::from(genre.as_str()));
+            }
+            ecrire_texte(t, "nom", nom.as_deref());
+            ecrire_texte(t, "a_bord", a_bord.as_deref());
         }
         Detail::Aeronef { genre, carburant } => {
             if t.get("type").and_then(Item::as_str) != Some(genre.as_str()) {
@@ -564,7 +681,10 @@ stocks = { "f-34" = 20000.0 }
         assert_eq!(o[0].id, Id { genre: Genre::Groupe, rang: 0 });
         assert_eq!(o[1].id, Id { genre: Genre::Groupe, rang: 1 });
         assert_eq!(o[1].lieu, Lieu { zone: 0, x: 396500.0, y: 6931650.0 });
-        assert_eq!(o[1].detail, Detail::Groupe { membres: vec!["vbci".into()], rayon_degage: Some(300.0) });
+        assert_eq!(
+            o[1].detail,
+            Detail::Groupe { membres: vec!["vbci".into()], rayon_degage: Some(300.0), a_bord: None }
+        );
         assert_eq!(o[2].detail, Detail::Aeronef { genre: "nh90-caiman-tth".into(), carburant: None });
         assert_eq!(
             o[3].detail,
@@ -597,7 +717,7 @@ stocks = { "f-34" = 20000.0 }
         assert!(t.contains(attendu), "{t}");
         assert_eq!(Document::lire(&t).unwrap().objets().len(), 5);
         // Un groupe : après la tête de pont, avant les stocks des lieux.
-        let g = Detail::Groupe { membres: vec!["vbci".into(), "leclerc".into()], rayon_degage: None };
+        let g = Detail::Groupe { membres: vec!["vbci".into(), "leclerc".into()], rayon_degage: None, a_bord: None };
         d.ajouter(lieu, &g).unwrap();
         let t = d.texte();
         let (avant, apres) = t.split_once("membres = [\"vbci\"]\n").unwrap();
@@ -649,7 +769,7 @@ stocks = { "f-34" = 20000.0 }
         let mut d = doc();
         let g = Id { genre: Genre::Groupe, rang: 0 };
         let membres = vec!["chef-de-groupe".into(), "fusilier".into(), "mitrailleur".into()];
-        d.modifier(g, &Detail::Groupe { membres, rayon_degage: Some(80.0) }).unwrap();
+        d.modifier(g, &Detail::Groupe { membres, rayon_degage: Some(80.0), a_bord: None }).unwrap();
         let a = Id { genre: Genre::Aeronef, rang: 0 };
         d.modifier(a, &Detail::Aeronef { genre: "nh90-caiman-tth".into(), carburant: Some(0.25) }).unwrap();
         let t = d.texte();
@@ -703,6 +823,102 @@ stocks = { "f-34" = 20000.0 }
                 "[scenario]\n[[scenario.constructions]]\nzone = \"LAMB93\"\nx = 1\ny = 2\ntype = \"hesco\"\nniveau = -1"
             )
             .is_err()
+        );
+    }
+
+    const FLOTTE: &str = r#"[scenario]
+graine = 1
+
+# Le PHA et ses deux EDA-R.
+[[scenario.navires]]
+zone = "LAMB93"
+x = 143200.0
+y = 6829400.0
+type = "pha-mistral"
+cap = 270.0
+nom = "pha"
+
+[[scenario.navires]]
+zone = "LAMB93"
+x = 143200.0
+y = 6829400.0
+type = "eda-r"
+nom = "eda-r-1"
+a_bord = "pha"
+
+[[scenario.groupes]]
+zone = "LAMB93"
+x = 143200.0
+y = 6829400.0
+membres = ["vbci", "vbci"]
+a_bord = "eda-r-1"
+
+[[scenario.groupes]]
+zone = "LAMB93"
+x = 141000.0
+y = 6829000.0
+membres = ["fusilier"]
+"#;
+
+    #[test]
+    fn navires_et_passagers() {
+        let d = Document::lire(FLOTTE).unwrap();
+        assert_eq!(d.texte(), FLOTTE);
+        let pha = Id { genre: Genre::Navire, rang: 0 };
+        let eda = Id { genre: Genre::Navire, rang: 1 };
+        let vbci = Id { genre: Genre::Groupe, rang: 0 };
+        assert_eq!(
+            d.objet(eda).unwrap().detail,
+            Detail::Navire { genre: "eda-r".into(), nom: Some("eda-r-1".into()), a_bord: Some("pha".into()) }
+        );
+        assert_eq!(d.objet(pha).unwrap().cap, 270.0);
+        assert_eq!(d.porteur(d.objet(eda).unwrap()).map(|o| o.id), Some(pha));
+        assert_eq!(d.porteur(d.objet(vbci).unwrap()).map(|o| o.id), Some(eda));
+        assert_eq!(d.a_bord_de(pha).iter().map(|o| o.id).collect::<Vec<_>>(), [eda]);
+        assert!(d.porteur(d.objet(Id { genre: Genre::Groupe, rang: 1 }).unwrap()).is_none());
+        // Un porteur qui vient après l'embarcation ne compte pas (le serveur le refuse).
+        let inverse =
+            FLOTTE.replacen("nom = \"pha\"", "nom = \"x\"", 1).replacen("a_bord = \"pha\"", "a_bord = \"eda-r-1\"", 1);
+        let i = Document::lire(&inverse).unwrap();
+        assert!(i.porteur(i.objet(eda).unwrap()).is_none());
+    }
+
+    #[test]
+    fn les_passagers_suivent_leur_navire() {
+        let mut d = Document::lire(FLOTTE).unwrap();
+        let pha = Id { genre: Genre::Navire, rang: 0 };
+        let ailleurs = Lieu { zone: 0, x: 143_500.0, y: 6_829_100.0 };
+        d.deplacer(pha, ailleurs).unwrap();
+        // L'EDA-R et le groupe à son bord, en cascade ; le groupe à terre ne bouge pas.
+        assert_eq!(d.objet(Id { genre: Genre::Navire, rang: 1 }).unwrap().lieu, ailleurs);
+        assert_eq!(d.objet(Id { genre: Genre::Groupe, rang: 0 }).unwrap().lieu, ailleurs);
+        assert_eq!(d.objet(Id { genre: Genre::Groupe, rang: 1 }).unwrap().lieu.x, 141_000.0);
+        // Renommé, le PHA emmène son embarcation ; un nom vidé disparaît du fichier.
+        let renomme = Detail::Navire { genre: "pha-mistral".into(), nom: Some("dixmude".into()), a_bord: None };
+        d.modifier(pha, &renomme).unwrap();
+        let t = d.texte();
+        assert!(t.contains("nom = \"dixmude\"") && t.contains("a_bord = \"dixmude\""), "{t}");
+        assert!(t.contains("a_bord = \"eda-r-1\""), "{t}");
+        let anonyme = Detail::Navire { genre: "pha-mistral".into(), nom: Some(String::new()), a_bord: None };
+        d.modifier(pha, &anonyme).unwrap();
+        assert!(!d.texte().contains("dixmude"), "{}", d.texte());
+        assert!(d.porteur(d.objet(Id { genre: Genre::Navire, rang: 1 }).unwrap()).is_none());
+        // Un groupe qui monte à bord prend la position du navire.
+        let g = Id { genre: Genre::Groupe, rang: 1 };
+        let a_bord =
+            Detail::Groupe { membres: vec!["fusilier".into()], rayon_degage: None, a_bord: Some("eda-r-1".into()) };
+        d.modifier(g, &a_bord).unwrap();
+        assert_eq!(d.objet(g).unwrap().lieu, ailleurs);
+        // Un navire posé : type et cap, sans nom.
+        let n = d
+            .ajouter(ailleurs, &Detail::Navire { genre: "charles-de-gaulle".into(), nom: None, a_bord: None })
+            .unwrap();
+        d.tourner(n, 90.0).unwrap();
+        // Après le dernier navire, avant les groupes.
+        assert!(
+            d.texte().contains("type = \"charles-de-gaulle\"\ncap = 90.0\n\n[[scenario.groupes]]"),
+            "{}",
+            d.texte()
         );
     }
 

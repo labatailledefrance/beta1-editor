@@ -1,6 +1,6 @@
 # beta1-editor
 
-Éditeur de scénario de **La Bataille de France** : on pose des soldats, des véhicules, des aéronefs, des constructions déjà bâties et des dépôts sur la carte en 3D, avec leur cap, et l'éditeur écrit le fichier TOML du scénario d'un mod (`mods/<mod>/scenarios/<nom>.toml` de [beta1-server](https://github.com/labatailledefrance/beta1-server)). Il se connecte au serveur du jeu, qui lui donne ce qu'on peut poser et les modèles 3D ; l'affichage est celui du [client](https://github.com/labatailledefrance/beta1-client), embarqué comme bibliothèque.
+Éditeur de scénario de **La Bataille de France** : on pose des soldats, des véhicules, des aéronefs, des navires, des constructions déjà bâties et des dépôts sur la carte en 3D, avec leur cap, et l'éditeur écrit le fichier TOML du scénario d'un mod (`mods/<mod>/scenarios/<nom>.toml` de [beta1-server](https://github.com/labatailledefrance/beta1-server)). Il se connecte au serveur du jeu, qui lui donne ce qu'on peut poser et les modèles 3D ; l'affichage est celui du [client](https://github.com/labatailledefrance/beta1-client), embarqué comme bibliothèque.
 
 ## Installer
 
@@ -32,6 +32,8 @@ labatailledefrance-editeur [scenario.toml]
 Un fichier qui n'existe pas encore part d'un scénario vide, écrit au premier enregistrement. Sans argument (lancé depuis le Finder, l'Explorateur ou le menu du bureau), l'éditeur demande un scénario à ouvrir ; Annuler propose d'en commencer un nouveau. Le fichier est réécrit sans perte : commentaires, ordre et mise en forme sont gardés.
 
 Une construction s'accroche à ses voisines comme au jeu (bout à bout, flanc contre flanc, ou dessus si elle s'empile). Elle passe en vermillon quand le serveur la refuserait au démarrage : sur l'eau ou un bâtiment, sans l'élément du dessous, sur une autre construction, ou, pour un emplacement d'avion, sans piste en dur à portée. Un avion passe en vermillon quand aucun emplacement d'avion libre de son gabarit n'est à portée (un chasseur prend aussi un emplacement gros porteur, pas l'inverse) : le serveur le pose sur l'emplacement libre de son gabarit le plus proche.
+
+Un navire se pose sur l'eau (vermillon à terre). Nommé, il peut porter des groupes, et, s'il a un radier, des embarcations posées après lui : on les embarque dans leurs propriétés (« À bord de »). Ce qui est à bord ne se dessine pas à part et suit son navire ; renommé, le navire garde ses passagers.
 
 | Variable | Rôle |
 |---|---|

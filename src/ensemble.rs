@@ -65,13 +65,21 @@ pub fn copier(objets: &[&Objet]) -> Vec<Copie> {
     copies
 }
 
-/// Objets d'une copie reposés autour de `centre` : lieu, cap, ce qui les distingue.
+/// Objets d'une copie reposés autour de `centre` : lieu, cap, ce qui les distingue. Un
+/// navire collé n'a pas de nom (les noms sont uniques) et rien n'est collé à bord : chaque
+/// objet est posé là où il tombe.
 pub fn coller(copies: &[Copie], centre: Lieu) -> Vec<(Lieu, f64, Detail)> {
     copies
         .iter()
         .map(|k| {
             let lieu = Lieu { zone: centre.zone, x: centre.x + k.ecart[0], y: centre.y + k.ecart[1] };
-            (lieu, k.cap, k.detail.clone())
+            let mut d = k.detail.clone();
+            match &mut d {
+                Detail::Navire { nom, a_bord, .. } => (*nom, *a_bord) = (None, None),
+                Detail::Groupe { a_bord, .. } => *a_bord = None,
+                _ => {}
+            }
+            (lieu, k.cap, d)
         })
         .collect()
 }
