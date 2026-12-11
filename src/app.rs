@@ -7,6 +7,8 @@
 //! d'un clic, autant de fois qu'on veut, jusqu'à Échap ou au clic droit. R tourne l'objet
 //! choisi ou celui qu'on pose ; une construction s'accroche à ses voisines comme au jeu
 //! (Alt : sans accroche), et devient vermillon quand le serveur la refuserait (G-06).
+//! Un navire se pose sur l'eau ; ce qui est à son bord (groupes, embarcations) ne se
+//! dessine pas à part : on l'embarque, le choisit et le débarque dans les propriétés.
 
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -343,6 +345,19 @@ struct TypeAeronef {
     modele: Option<String>,
 }
 
+/// Ce que l'éditeur sait d'un type de navire.
+#[derive(Debug, Clone)]
+struct TypeNavire {
+    nom: String,
+    modele: Option<String>,
+    longueur: f32,
+    largeur: f32,
+    /// Engin de débarquement : il peut être à bord d'un navire à radier.
+    embarcation: bool,
+    /// Il porte des embarcations (radier).
+    radier: bool,
+}
+
 /// Ce que l'éditeur sait d'un type de construction.
 #[derive(Debug, Clone)]
 struct TypeConstruction {
@@ -359,6 +374,7 @@ struct Types {
     pret: bool,
     unites: BTreeMap<String, TypeUnite>,
     aeronefs: BTreeMap<String, TypeAeronef>,
+    navires: BTreeMap<String, TypeNavire>,
     constructions: BTreeMap<String, TypeConstruction>,
     /// Ressources : (identifiant, nom), dans l'ordre du catalogue.
     ressources: Vec<(String, String)>,
@@ -387,6 +403,13 @@ impl Types {
                 let nom = self.constructions.get(genre).map_or(genre.as_str(), |t| &t.nom);
                 if *niveau > 0 { format!("{nom} (niveau {niveau})") } else { nom.to_owned() }
             }
+            Detail::Navire { genre, nom, .. } => {
+                let t = self.navires.get(genre).map_or(genre.as_str(), |t| &t.nom);
+                match nom {
+                    Some(n) => format!("{t} « {n} »"),
+                    None => t.to_owned(),
+                }
+            }
         }
     }
 
@@ -412,6 +435,9 @@ impl Types {
                 Some(t) if *niveau >= t.niveaux => vec![format!("niveau {niveau} (« {genre} » en a {})", t.niveaux)],
                 Some(_) => Vec::new(),
             },
+            Detail::Navire { genre, .. } => {
+                (!self.navires.contains_key(genre)).then(|| format!("navire « {genre} »")).into_iter().collect()
+            }
         }
     }
 }
@@ -456,6 +482,7 @@ fn juger(ed: Res<Edition>, types: Res<Types>, state: Res<StateRes>, terrain: Res
             let mut r = refus(c, &vues, &terrain);
             let avions = avions_sans_emplacement(c, &ed.doc, &vues, &r);
             r.extend(avions);
+            r.extend(refus_flotte(&ed.doc, &types, &terrain));
             r
         })
         .unwrap_or_default();
@@ -495,6 +522,47 @@ fn avions_sans_emplacement(
         .filter(|(k, _)| k.is_none())
         .map(|(_, (id, _))| (*id, "Aucun emplacement d'avion libre à portée et à son gabarit"))
         .collect()
+}
+
+/// Navires et passagers que le serveur refuserait au démarrage (comme `catalogue::compiler`) :
+/// nom en double, porteur introuvable, embarcation sans radier ; et un navire posé à terre
+/// (le serveur l'accepte, mais il n'en bougera pas).
+fn refus_flotte(doc: &Document, types: &Types, terrain: &Terrain) -> Vec<(Id, &'static str)> {
+    let mut r = Vec::new();
+    let mut noms: Vec<&str> = Vec::new();
+    for o in doc.objets() {
+        if let Some(n) = o.detail.nom_navire() {
+            if noms.contains(&n) {
+                r.push((o.id, "Nom de navire en double"));
+            }
+            noms.push(n);
+        }
+        let porteur = doc.porteur(o);
+        if o.detail.a_bord().is_some() {
+            let Some(porteur) = porteur else {
+                r.push((o.id, "Aucun navire de ce nom (avant lui, pour une embarcation)"));
+                continue;
+            };
+            if let (Detail::Navire { genre, .. }, Detail::Navire { genre: g, .. }) = (&o.detail, &porteur.detail) {
+                let embarcation = types.navires.get(genre).is_some_and(|t| t.embarcation);
+                let radier = types.navires.get(g).is_some_and(|t| t.radier);
+                if types.pret && !(embarcation && radier) {
+                    r.push((o.id, "Pas une embarcation, ou son porteur n'a pas de radier"));
+                }
+            }
+        }
+        // À flot : pas sur une case où l'on construirait (terre ferme).
+        if o.id.genre == Genre::Navire
+            && porteur.is_none()
+            && let Some(p) = pos_de(o.lieu)
+        {
+            let case = |v: f32| ((v + 500.0) / 2.0).floor().clamp(0.0, 499.0) as usize;
+            if terrain.constructible(p.tile, case(p.local[1]) * 500 + case(p.local[0])) == Some(true) {
+                r.push((o.id, "À terre : un navire se pose sur l'eau"));
+            }
+        }
+    }
+    r
 }
 
 /// Pourquoi le serveur refuserait chaque construction du document au démarrage (comme
@@ -581,6 +649,19 @@ fn connaitre_types(state: Res<StateRes>, mut types: ResMut<Types>) {
             },
         );
     }
+    for n in c.navires() {
+        types.navires.insert(
+            n.id.clone(),
+            TypeNavire {
+                nom: textes.texte(&format!("navire-{}", n.id)),
+                modele: modele_de(s, GenreModele::Navire, Some(&n.id)),
+                longueur: n.longueur,
+                largeur: n.largeur,
+                embarcation: n.embarcation,
+                radier: n.embarcations > 0,
+            },
+        );
+    }
     for (k, t) in c.constructions().iter().enumerate() {
         types.constructions.insert(
             t.id.clone(),
@@ -596,9 +677,10 @@ fn connaitre_types(state: Res<StateRes>, mut types: ResMut<Types>) {
         c.ressources().iter().map(|r| (r.id.clone(), textes.texte(&format!("ressource-{}", r.id)))).collect();
     types.pret = true;
     info!(
-        "catalogue : {} unités, {} aéronefs, {} constructions, {} ressources",
+        "catalogue : {} unités, {} aéronefs, {} navires, {} constructions, {} ressources",
         types.unites.len(),
         types.aeronefs.len(),
+        types.navires.len(),
         types.constructions.len(),
         types.ressources.len()
     );
@@ -619,10 +701,14 @@ fn attacher_egui(
     }
 }
 
-/// Points où l'on attrape un objet : le sien, et ceux des membres d'un groupe.
+/// Points où l'on attrape un objet : le sien, et ceux des membres d'un groupe ; rien de
+/// ce qui est à bord d'un navire (on attrape le navire).
 fn prises(doc: &Document, types: &Types) -> Vec<(Id, Pos)> {
     let mut v = Vec::new();
     for o in doc.objets() {
+        if doc.porteur(o).is_some() {
+            continue;
+        }
         let Some(p) = pos_de(o.lieu) else { continue };
         v.push((o.id, p));
         if let Detail::Groupe { membres, .. } = &o.detail {
@@ -994,6 +1080,10 @@ fn dessiner(
     };
     let mut d = Dessin { v, relief, types: &types, vehicules: &vehicules, poses: &mut poses.0, gizmos: &mut gizmos };
     for o in ed.doc.objets() {
+        // À bord : dans son navire, qui seul se dessine.
+        if ed.doc.porteur(o).is_some() {
+            continue;
+        }
         let Some(p) = pos_de(o.lieu) else { continue };
         let couleur = if !types.inconnus(o).is_empty() || refusees.contains_key(&o.id) {
             c.erreur
@@ -1079,7 +1169,7 @@ impl Dessin<'_, '_, '_, '_> {
         let (sa, ca) = radians.sin_cos();
         let tourne = |x: f32, y: f32| Vec3::new(x * ca - y * sa, x * sa + y * ca, 0.0);
         match detail {
-            Detail::Groupe { membres, rayon_degage } => {
+            Detail::Groupe { membres, rayon_degage, .. } => {
                 let places = membres_places(self.types, p, membres, cap);
                 for (k, (m, q)) in membres.iter().zip(&places).enumerate() {
                     let pied = self.sol(*q);
@@ -1153,6 +1243,28 @@ impl Dessin<'_, '_, '_, '_> {
                     let r = (4.0 * px).max(1.0);
                     self.gizmos.line(c - tourne(r, r), c + tourne(r, r), couleur);
                     self.gizmos.line(c - tourne(r, -r), c + tourne(r, -r), couleur);
+                }
+            }
+            Detail::Navire { genre, .. } => {
+                // À flot, au niveau de la mer dessinée, comme au jeu : le modèle, sinon la coque.
+                let t = self.types.navires.get(genre);
+                let (longueur, largeur) = t.map_or((20.0, 6.0), |t| (t.longueur, t.largeur));
+                if let Some(modele) = self.modele(t.and_then(|t| t.modele.as_ref())) {
+                    self.poses.push(PoseVehicule {
+                        numero: numero((cle, &modele)),
+                        modele,
+                        centre: c,
+                        cap: radians,
+                        echelle: 1.0,
+                        vol: None,
+                        tourelle: None,
+                    });
+                }
+                let (l, b) = ((longueur / 2.0).max(4.0 * px), (largeur / 2.0).max(2.0 * px));
+                let coque = [(l, 0.0), (l * 0.7, b), (-l, b), (-l, -b), (l * 0.7, -b), (l, 0.0)];
+                self.gizmos.linestrip(coque.map(|(x, y)| c + tourne(x, y)), couleur);
+                if choisi {
+                    self.gizmos.circle(Isometry3d::from_translation(c), l.max(10.0) * 1.1, couleur).resolution(48);
                 }
             }
             Detail::Depot { rayon, .. } => {
@@ -1550,7 +1662,7 @@ fn palette(racine: &mut egui::Ui, ed: &mut Edition, types: &Types, actions: &mut
             for (titre, vehicule) in [("Véhicules", true), ("Soldats", false)] {
                 egui::CollapsingHeader::new(titre).default_open(true).show(ui, |ui| {
                     for (id, t) in types.unites.iter().filter(|(id, t)| t.vehicule == vehicule && garde(id, &t.nom)) {
-                        let d = Detail::Groupe { membres: vec![id.clone()], rayon_degage: None };
+                        let d = Detail::Groupe { membres: vec![id.clone()], rayon_degage: None, a_bord: None };
                         item(ui, d, &t.nom, id);
                     }
                 });
@@ -1558,6 +1670,11 @@ fn palette(racine: &mut egui::Ui, ed: &mut Edition, types: &Types, actions: &mut
             egui::CollapsingHeader::new("Aéronefs").default_open(true).show(ui, |ui| {
                 for (id, t) in types.aeronefs.iter().filter(|(id, t)| garde(id, &t.nom)) {
                     item(ui, Detail::Aeronef { genre: id.clone(), carburant: None }, &t.nom, id);
+                }
+            });
+            egui::CollapsingHeader::new("Navires").default_open(true).show(ui, |ui| {
+                for (id, t) in types.navires.iter().filter(|(id, t)| garde(id, &t.nom)) {
+                    item(ui, Detail::Navire { genre: id.clone(), nom: None, a_bord: None }, &t.nom, id);
                 }
             });
             for (titre, categorie) in [
@@ -1604,6 +1721,9 @@ fn objets(
                     |ui| {
                         for o in liste {
                             let mut nom = types.nom(o);
+                            if ed.doc.porteur(o).is_some() {
+                                nom = format!("{nom} (à bord)");
+                            }
                             if !types.inconnus(o).is_empty() || refusees.contains_key(&o.id) {
                                 nom = format!("⚠ {nom}");
                             }
@@ -1621,7 +1741,7 @@ fn objets(
         });
         ui.separator();
         match (ed.seul().and_then(|id| ed.doc.objet(id)), ed.selection.len()) {
-            (Some(o), _) => proprietes(ui, o, types, refusees.get(&o.id).copied(), actions),
+            (Some(o), _) => proprietes(ui, &ed.doc, o, types, refusees.get(&o.id).copied(), actions),
             (None, 0) => {
                 ui.weak("Aucun objet choisi.");
             }
@@ -1632,7 +1752,14 @@ fn objets(
 }
 
 /// Propriétés de l'objet choisi, modifiables.
-fn proprietes(ui: &mut egui::Ui, o: &Objet, types: &Types, refus: Option<&str>, actions: &mut Vec<Action>) {
+fn proprietes(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    o: &Objet,
+    types: &Types,
+    refus: Option<&str>,
+    actions: &mut Vec<Action>,
+) {
     let id = o.id;
     ui.heading(types.nom(o));
     let alerte = egui::Color32::from_rgb(0xff, 0x9a, 0x85);
@@ -1669,7 +1796,8 @@ fn proprietes(ui: &mut egui::Ui, o: &Objet, types: &Types, refus: Option<&str>, 
     let mut d = o.detail.clone();
     let mut change = false;
     match &mut d {
-        Detail::Groupe { membres, rayon_degage } => {
+        Detail::Groupe { membres, rayon_degage, a_bord } => {
+            change |= choisir_porteur(ui, doc, o, types, a_bord, "À terre");
             ui.label("Membres (le premier commande)");
             let mut retirer = None;
             let mut monter = None;
@@ -1739,6 +1867,50 @@ fn proprietes(ui: &mut egui::Ui, o: &Objet, types: &Types, refus: Option<&str>, 
                 change |= ui.add(egui::DragValue::new(niveau).range(0..=max)).changed();
             });
         }
+        Detail::Navire { genre, nom, a_bord } => {
+            egui::ComboBox::from_label("Type")
+                .selected_text(types.navires.get(genre.as_str()).map_or(genre.as_str(), |t| t.nom.as_str()))
+                .show_ui(ui, |ui| {
+                    for (nid, t) in &types.navires {
+                        change |= ui.selectable_value(genre, nid.clone(), &t.nom).changed();
+                    }
+                });
+            // Le nom s'écrit à la validation (Entrée, ou en quittant le champ) : ses passagers
+            // le suivent, et un nom à moitié tapé ne les renomme pas lettre à lettre.
+            let cle = egui::Id::new(("nom-navire", id));
+            let mut saisie: String =
+                ui.data_mut(|d| d.get_temp(cle)).unwrap_or_else(|| nom.clone().unwrap_or_default());
+            let r = ui
+                .horizontal(|ui| {
+                    ui.label("Nom").on_hover_text("Les groupes et les embarcations à bord y renvoient (a_bord)");
+                    ui.text_edit_singleline(&mut saisie)
+                })
+                .inner;
+            if r.lost_focus() {
+                ui.data_mut(|d| d.remove::<String>(cle));
+                let saisi = saisie.trim().to_owned();
+                if Some(&saisi) != nom.as_ref() && !(saisi.is_empty() && nom.is_none()) {
+                    *nom = (!saisi.is_empty()).then_some(saisi);
+                    change = true;
+                }
+            } else if r.has_focus() {
+                ui.data_mut(|d| d.insert_temp(cle, saisie));
+            }
+            if types.navires.get(genre.as_str()).is_some_and(|t| t.embarcation) {
+                change |= choisir_porteur(ui, doc, o, types, a_bord, "À flot");
+            }
+            let passagers = doc.a_bord_de(id);
+            if !passagers.is_empty() {
+                ui.label("À bord");
+                for p in passagers {
+                    if ui.selectable_label(false, format!("  {}", types.nom(p))).clicked() {
+                        actions.push(Action::Choisir(p.id));
+                    }
+                }
+            } else if nom.is_none() {
+                ui.weak("Sans nom, rien ne peut monter à bord.");
+            }
+        }
         Detail::Depot { rayon, stocks } => {
             ui.label("Sans modèle : un point, un rayon, des stocks.");
             ui.horizontal(|ui| {
@@ -1788,6 +1960,46 @@ fn proprietes(ui: &mut egui::Ui, o: &Objet, types: &Types, refus: Option<&str>, 
             actions.push(Action::Supprimer);
         }
     });
+}
+
+/// Le navire à bord duquel est l'objet `o` : `libre` (à terre, à flot) ou un navire nommé
+/// qui peut le porter (pour une embarcation : un navire à radier, avant elle). Rend vrai
+/// s'il a changé.
+fn choisir_porteur(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    o: &Objet,
+    types: &Types,
+    a_bord: &mut Option<String>,
+    libre: &str,
+) -> bool {
+    let embarcation = o.id.genre == Genre::Navire;
+    let porteurs: Vec<(&str, String)> = doc
+        .objets()
+        .iter()
+        .filter(|n| n.id != o.id)
+        .filter(|n| !embarcation || n.id.rang < o.id.rang)
+        .filter_map(|n| match &n.detail {
+            Detail::Navire { genre, nom: Some(nom), .. }
+                if !embarcation || types.navires.get(genre).is_some_and(|t| t.radier) =>
+            {
+                Some((nom.as_str(), types.nom(n)))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut change = false;
+    egui::ComboBox::from_label("À bord de")
+        .selected_text(a_bord.as_deref().map_or(libre.to_owned(), |n| {
+            porteurs.iter().find(|(x, _)| *x == n).map_or(format!("« {n} » (introuvable)"), |(_, t)| t.clone())
+        }))
+        .show_ui(ui, |ui| {
+            change |= ui.selectable_value(a_bord, None, libre).changed();
+            for (nom, texte) in &porteurs {
+                change |= ui.selectable_value(a_bord, Some((*nom).to_owned()), texte).changed();
+            }
+        });
+    change
 }
 
 /// Plusieurs objets choisis : leur nombre par genre, et ce qu'on fait d'un bloc.
@@ -1873,15 +2085,20 @@ fn noms(
     let police = egui::FontId::proportional(13.0);
     for o in ed.doc.objets() {
         let choisi = ed.choisi(o.id);
-        if v.echelle > ECHELLE_NOMS && !choisi {
+        // À bord : le nom de son navire seul, avec le nombre de ses passagers.
+        if (v.echelle > ECHELLE_NOMS && !choisi) || ed.doc.porteur(o).is_some() {
             continue;
         }
         let Some(e) = pos_de(o.lieu).and_then(&ecran) else { continue };
+        let nom = match ed.doc.a_bord_de(o.id).len() {
+            0 => types.nom(o),
+            n => format!("{} ({n} à bord)", types.nom(o)),
+        };
         let couleur =
             if choisi { egui::Color32::from_rgb(0xec, 0xe4, 0xd0) } else { egui::Color32::from_rgb(0x97, 0xa1, 0xaa) };
         let at = egui::pos2(e.x + 10.0, e.y - 10.0);
         let fond = egui::Color32::from_rgba_unmultiplied(15, 20, 26, 180);
-        let galley = painter.layout_no_wrap(types.nom(o), police.clone(), couleur);
+        let galley = painter.layout_no_wrap(nom, police.clone(), couleur);
         let rect = egui::Rect::from_min_size(at, galley.size()).expand(2.0);
         painter.rect_filled(rect, 2.0, fond);
         painter.galley(at, galley, couleur);
