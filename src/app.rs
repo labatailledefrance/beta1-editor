@@ -21,8 +21,8 @@ use beta1_client::ciel::heure_du_jour;
 use beta1_client::extrapolation::Mouvement;
 use beta1_client::hote::{
     Accroche, EtapeImage, GlobeRes, HeureImposee, InterfaceExterne, Placement, PoseConstruction, PoseVehicule,
-    PosesConstructions, PosesVehicules, Sous, StateRes, Teinte, Terrain, VehiculesRes, VueConstruction, VueRes, charte,
-    jeu_ouvert, modele_de, placer, sol, sous, terrain_refuse,
+    PosesConstructions, PosesVehicules, SITE_ROUTE, Sous, StateRes, Teinte, Terrain, VehiculesRes, VueConstruction,
+    VueRes, charte, jeu_ouvert, modele_de, placer, sol, sous, terrain_refuse,
 };
 use beta1_client::selection::Textes;
 use beta1_client::state::ConnectionStatus;
@@ -336,6 +336,8 @@ struct TypeUnite {
     /// Gabarit au sol (m) d'un véhicule.
     gabarit: [f32; 2],
     modele: Option<String>,
+    /// Pièce d'artillerie : canon relevé au-dessus de la cabine, comme en route au jeu.
+    artillerie: bool,
 }
 
 /// Ce que l'éditeur sait d'un type d'aéronef.
@@ -627,7 +629,7 @@ fn connaitre_types(state: Res<StateRes>, mut types: ResMut<Types>) {
     let s = &state.0;
     let (false, Some(c), Some(_)) = (types.pret, &s.catalogue, &s.affichage) else { return };
     let textes = Textes::new(c);
-    for u in c.unites() {
+    for (k, u) in c.unites().iter().enumerate() {
         let v = u.vehicule.as_ref();
         types.unites.insert(
             u.id.clone(),
@@ -637,6 +639,7 @@ fn connaitre_types(state: Res<StateRes>, mut types: ResMut<Types>) {
                 ecart: v.map_or(ECART_FORMATION, |v| v.ecart),
                 gabarit: v.map_or([0.6, 0.6], |v| [v.longueur, v.largeur]),
                 modele: modele_de(s, GenreModele::Unite, Some(&u.id)),
+                artillerie: beta1_client::state::artillerie(c, k as u16),
             },
         );
     }
@@ -1183,6 +1186,7 @@ impl Dessin<'_, '_, '_, '_> {
                             echelle: 1.0,
                             vol: None,
                             tourelle: None,
+                            site: t.filter(|t| t.artillerie).map(|_| SITE_ROUTE),
                         });
                     } else if let Some(t) = t.filter(|t| t.vehicule) {
                         // Gabarit au sol, au cap du groupe (comme au déploiement).
@@ -1220,6 +1224,7 @@ impl Dessin<'_, '_, '_, '_> {
                         echelle: 1.0,
                         vol: Some((PhaseVol::Pose, Mouvement::default())),
                         tourelle: None,
+                        site: None,
                     });
                 } else {
                     let r = (6.0 * px).max(7.0);
@@ -1258,6 +1263,7 @@ impl Dessin<'_, '_, '_, '_> {
                         echelle: 1.0,
                         vol: None,
                         tourelle: None,
+                        site: None,
                     });
                 }
                 let (l, b) = ((longueur / 2.0).max(4.0 * px), (largeur / 2.0).max(2.0 * px));
